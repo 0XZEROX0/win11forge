@@ -1,0 +1,10 @@
+{
+  "name": "Brand Model (shown in the Laptop list)",
+  "machineTypes": [],
+  "cpu": "",
+  "IntelRstPackage": "",
+  "exeSigner": "",
+  "downloads": [
+    { "name": "Driver pack name", "page": "https://vendor support page", "note": "" }
+  ]
+}

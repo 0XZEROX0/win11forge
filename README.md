@@ -25,7 +25,7 @@ sudo ./win11forge.sh     # Windows To Go output (it writes to a disk)
 Then:
 1. **Pick the ISO.** Get it from <https://www.microsoft.com/software-download/windows11> (the window has a button for this). Then choose the edition. Pro is selected by default.
 2. **Debloat.** Choose which apps to remove and leave "Remove ads…" on.
-3. **Drivers.** *Add Intel RST/VMD storage driver* is ticked by default (see below). Optional: add folders of extracted driver packs.
+3. **Drivers.** Pick your **Laptop** if it has a folder in `drivers/` (see below). *Add Intel RST/VMD storage driver* is ticked by default. Optional: add folders of extracted driver packs.
 4. **First boot.** Set the user name, an optional password, language, keyboard and time zone.
 5. **Output.** Choose ISO or a USB disk, then press **Build**. A build takes about 20 to 40 minutes.
 6. **Burn to USB (optional).** When an ISO finishes, Win11Forge asks whether to write it to a USB drive. Say yes, pick the
@@ -96,6 +96,22 @@ in `build.json`), Win11Forge adds it to Windows Setup and to the installed Windo
 - On laptops without VMD (or AMD laptops) the driver just isn't used, so leaving it on is harmless.
 - When Intel releases a newer version, update the entry in `config/intel-rst.json` (URL + SHA-256 from Intel's page).
 
+### Laptop driver folders (`drivers/`)
+
+Each folder in [`drivers/`](drivers/README.md) is one laptop. Pick it under **Laptop** (or `"Laptop": "<folder name>"` in a
+build JSON; `--list-laptops` / `-ListLaptops` shows the names) and its drivers are **installed** into Windows, so they
+already work on the first desktop:
+
+- Drop the vendor's driver pack into the folder as it comes: an Inno Setup `.exe` such as Lenovo's SCCM package, a
+  `.zip`, or extracted folders. Packs are unpacked once into the work folder.
+- **Windows host:** DISM installs each driver into the offline image's driver store (how OEMs preinstall drivers).
+  `.exe` packs run only with their extract switches and only when validly signed by the laptop's `exeSigner`.
+- **Linux host:** no DISM, so the drivers go inside the image and Windows installs them with `pnputil /install` during
+  the specialize pass, before the first desktop. `.exe` packs are unpacked with `innoextract` (nothing is run).
+- Laptop drivers go into Windows only, not into Setup. The laptop's `IntelRstPackage` is picked for you, and when the
+  RST/VMD option is on any `iaStor*.inf` in the pack is left out, so a build still has one RST version.
+- Folders so far: **Lenovo ThinkBook 15 G2 ITL** (Lenovo SCCM pack DS556659). Add a laptop by copying `drivers/_template`.
+
 ### Other driver packs
 
 For full **offline** support, put extracted driver packs (`.inf` files, not `.exe`) in one or more folders and add them under *Drivers*:
@@ -135,6 +151,7 @@ win11forge.sh              Linux launcher
 linux/forge_engine.py      Linux engine (wimlib, hivex, 7-Zip, xorriso, parted)
 linux/win11forge.py        Linux GUI + CLI
 config/                    apps, registry tweaks, answer file template, generic setup keys, Intel RST list (shared)
+drivers/                   one folder per laptop: laptop.json + the vendor driver pack (pack files are not committed)
 scripts/firstlogon.ps1     runs once at first desktop: finishes debloat, keeps auto sign-in, driver scan
 scripts/pick-disk.cmd      wipe option: finds and partitions the internal disk during Setup
 winpe-finish/              one-time boot fix-up used by Linux-built Windows To Go drives
@@ -145,6 +162,9 @@ winpe-finish/              one-time boot fix-up used by Linux-built Windows To G
 - **Linux ISO pipeline:** tested end to end on a synthetic Windows image. It extracts the edition, blocks apps through Deprovisioned keys, merges registry hives, stages drivers, writes a valid answer file and builds a BIOS+UEFI El Torito ISO. The camera app was kept as intended.
 - **Intel RST/VMD option:** download, SHA-256 check and extraction tested on Linux (Python) and in PowerShell 7; both
   give byte-identical `iaStorVD` files. Not yet tried on a real VMD laptop.
+- **Laptop driver folders:** listing, lookup, .zip unpacking, leaving out the pack's RST driver, and the image layout
+  were tested on Linux (Python + wimlib) and in PowerShell 7 (DISM calls stubbed). Lenovo's real SCCM .exe was not
+  unpacked here (download.lenovo.com is blocked from the build container), and no build has run on the ThinkBook yet.
 - **Answer file:** generated for ISO, ISO with wipe, and WTG modes, and parsed as valid XML.
 - **Write ISO to USB (Linux):** partitioning, the copy with progress, the >4 GB split and the drive filter were tested on
   a loop device and fake disk lists, and the drive picker in the GUI. The exFAT layout was tested with a real

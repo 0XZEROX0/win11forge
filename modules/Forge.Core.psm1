@@ -9,6 +9,7 @@
     Public entry points:
         Get-ForgeEditions      -IsoPath <iso or extracted folder>
         Get-ForgeUsbDisks
+        Get-ForgeLaptops                                 (laptop driver folders in drivers\)
         New-ForgeUnattend      -Options <hashtable>      (returns XML text)
         Invoke-ForgeBuild      -Options <hashtable>      (does the whole job)
         Write-ForgeIsoToUsb    -IsoPath <iso> -DiskNumber <n> [-Layout exFAT|FAT32]   (bootable USB installer)
@@ -318,12 +319,26 @@ function Remove-ForgeApps {
 }
 
 function Add-ForgeDrivers {
-    param([string]$MountDir, [string[]]$DriverDirs)
+    <# Installs drivers into the offline image's driver store (DISM), the way OEMs preinstall them.
+       -SkipRst leaves out Intel RST/VMD (iaStor*.inf), for packs added on top of the build's one RST version. #>
+    param([string]$MountDir, [string[]]$DriverDirs, [switch]$SkipRst)
     foreach ($d in $DriverDirs) {
-        if (-not $d -or -not (Test-Path $d)) { continue }
-        $infCount = @(Get-ChildItem -Path $d -Filter *.inf -Recurse -ErrorAction SilentlyContinue).Count
-        if ($infCount -eq 0) { Write-ForgeLog "  no .inf files in $d (extract .exe/.zip driver packs first)"; continue }
-        Write-ForgeLog "  adding $infCount driver(s) from $d"
+        if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+        $infs = @(Get-ChildItem -LiteralPath $d -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue)
+        if ($infs.Count -eq 0) { Write-ForgeLog "  no .inf files in $d (extract .exe/.zip driver packs first)"; continue }
+        $rst = @()
+        if ($SkipRst) { $rst = @($infs | Where-Object { $_.Name -match '^iastor\w*\.inf$' }) }
+        if ($rst.Count) {
+            Write-ForgeLog "  left out this pack's own Intel RST/VMD driver ($((@($rst | ForEach-Object Name)) -join ', ')): the build already has one, and two versions make the disk show up only some of the time"
+            $keep = @($infs | Where-Object { $_.Name -notmatch '^iastor\w*\.inf$' })
+            Write-ForgeLog "  adding $($keep.Count) driver(s) from $d"
+            foreach ($inf in $keep) {
+                try { Add-WindowsDriver -Path $MountDir -Driver $inf.FullName -ErrorAction Stop | Out-Null }
+                catch { Write-ForgeLog "    skipped $($inf.Name)" }
+            }
+            continue
+        }
+        Write-ForgeLog "  adding $($infs.Count) driver(s) from $d"
         try {
             Add-WindowsDriver -Path $MountDir -Driver $d -Recurse -ErrorAction Stop | Out-Null
         } catch {
@@ -361,6 +376,97 @@ function Copy-ForgeFirstLogon {
     }
     # No password in this file - autologon already holds it.
     $cfg | ConvertTo-Json | Set-Content -Path (Join-Path $dst 'firstlogon.json') -Encoding UTF8
+}
+
+# ---------------------------------------------------------------------------------------------
+#  Laptop driver folders (drivers\<laptop>\laptop.json + the vendor's driver pack)
+# ---------------------------------------------------------------------------------------------
+$script:DriversDir = Join-Path $script:ModuleRoot 'drivers'
+
+function Get-ForgeLaptopInfo([string]$Folder) {
+    $leaf = Split-Path -Leaf $Folder
+    $h = @{ id = $leaf; path = $Folder; name = $leaf; IntelRstPackage = ''; exeSigner = ''; page = '' }
+    $f = Join-Path $Folder 'laptop.json'
+    if (Test-Path -LiteralPath $f) {
+        try { $j = Get-Content -Raw -Encoding UTF8 -LiteralPath $f | ConvertFrom-Json }
+        catch { throw "$f is not valid JSON: $($_.Exception.Message)" }
+        foreach ($k in 'name', 'IntelRstPackage', 'exeSigner') {
+            if ($j.PSObject.Properties[$k] -and $j.$k) { $h[$k] = [string]$j.$k }
+        }
+        if ($j.PSObject.Properties['downloads']) {
+            $pg = @($j.downloads | Where-Object { $_.PSObject.Properties['page'] -and $_.page })
+            if ($pg.Count) { $h.page = [string]$pg[0].page }
+        }
+    }
+    return $h
+}
+
+function Get-ForgeLaptops {
+    <# Each subfolder of drivers\ with a laptop.json (folders starting with _ are templates). #>
+    $out = @()
+    if (Test-Path $script:DriversDir) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $script:DriversDir -Directory | Sort-Object Name)) {
+            if ($d.Name -match '^[_.]') { continue }
+            if (Test-Path -LiteralPath (Join-Path $d.FullName 'laptop.json')) { $out += , (Get-ForgeLaptopInfo $d.FullName) }
+        }
+    }
+    return $out
+}
+
+function Find-ForgeLaptop([string]$Want) {
+    <# A laptop by folder name, by display name, or by a path to any driver folder. #>
+    if (-not $Want) { return $null }
+    $all = @(Get-ForgeLaptops)
+    foreach ($l in $all) { if ($Want -eq $l.id -or $Want -eq $l.name) { return $l } }
+    if (Test-Path -LiteralPath $Want -PathType Container) { return Get-ForgeLaptopInfo (Resolve-Path -LiteralPath $Want).Path }
+    $names = (@($all | ForEach-Object { $_.id }) -join ', ')
+    if (-not $names) { $names = 'none yet' }
+    throw "Laptop '$Want' not found in drivers\. Available: $names"
+}
+
+function Get-ForgeLaptopDriverDirs {
+    <# Folders holding a laptop's extracted drivers: the laptop folder itself when it has .inf files, plus each .exe/.zip
+       pack in it, unpacked once into the work folder. An .exe is only unpacked if it carries a valid signature from the
+       laptop.json exeSigner (e.g. Lenovo); it is run with the Inno Setup extract switches Lenovo documents for its packs. #>
+    param([hashtable]$Laptop, [string]$WorkDir)
+    $folder = $Laptop.path
+    $dirs = @()
+    if (@(Get-ChildItem -LiteralPath $folder -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count) { $dirs += $folder }
+    $packs = @(Get-ChildItem -LiteralPath $folder -File | Where-Object { $_.Extension -in @('.exe', '.zip') } | Sort-Object Name)
+    foreach ($p in $packs) {
+        $stamp = '{0}:{1}' -f $p.Length, $p.LastWriteTimeUtc.Ticks
+        $dest  = Join-Path $WorkDir ('laptops\{0}\{1}' -f $Laptop.id, ($p.BaseName -replace '[^\w.-]', '_'))
+        $mark  = Join-Path $dest '.win11forge-extracted'
+        if (-not ((Test-Path -LiteralPath $mark) -and ((Get-Content -Raw -LiteralPath $mark).Trim() -eq $stamp))) {
+            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            Write-ForgeLog "  unpacking $($p.Name)"
+            if ($p.Extension -eq '.zip') {
+                Expand-Archive -LiteralPath $p.FullName -DestinationPath $dest -Force
+            } else {
+                if (-not $Laptop.exeSigner) {
+                    throw "$($p.Name): this laptop's laptop.json has no exeSigner, so Win11Forge will not run the .exe. Extract it yourself and put the folder in $folder."
+                }
+                $sig = Get-AuthenticodeSignature -LiteralPath $p.FullName
+                if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notlike "*$($Laptop.exeSigner)*") {
+                    throw "$($p.Name) is not validly signed by $($Laptop.exeSigner) (signature: $($sig.Status)). Not running it."
+                }
+                $proc = Start-Process -FilePath $p.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dest`"", '/EXTRACT=YES') -Wait -PassThru
+                if ($proc.ExitCode -ne 0) { throw "$($p.Name) failed to unpack (exit code $($proc.ExitCode)). Extract it yourself and put the folder in $folder." }
+            }
+            Set-Content -LiteralPath $mark -Value $stamp -NoNewline
+        }
+        if (@(Get-ChildItem -LiteralPath $dest -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue).Count -eq 0) {
+            Write-ForgeLog "  $($p.Name): no drivers (.inf) inside, skipped"
+            continue
+        }
+        $dirs += $dest
+    }
+    if (-not $dirs) {
+        $from = if ($Laptop.page) { " from $($Laptop.page)" } else { '' }
+        throw "The $($Laptop.name) folder has no drivers yet ($folder).`nDownload the driver pack into it$from (the .exe as it comes, or extracted folders)."
+    }
+    return $dirs
 }
 
 function Get-ForgeDriverDirs {
@@ -744,7 +850,7 @@ function Invoke-ForgeBuild {
       Options:
         IsoPath, ImageIndex, Mode ('ISO'|'WTG'), WorkDir,
         RemoveApps (string[] patterns), RemoveAds, CleanupImage, UseEsd,
-        DriverDirs (string[]), IncludeHostDrivers, IncludeIntelRst, IntelRstPackage, UpdatesDir,
+        DriverDirs (string[]), Laptop (drivers\ folder name), IncludeHostDrivers, IncludeIntelRst, IntelRstPackage, UpdatesDir,
         UserName, Password, ComputerName, Locale, Keyboard, TimeZone, AutoLogon, BypassHardware,
         ISO:  OutputIso, WipeDisk0
         WTG:  DiskNumber, CompactOS, PortableMode
@@ -760,6 +866,8 @@ function Invoke-ForgeBuild {
         $Options.RemoveApps = @((Get-ForgeConfig 'apps.json').apps | Where-Object { $_.remove } | ForEach-Object { $_.match })
     }
     if (-not $Options.ImageIndex) { throw "Pick a Windows edition." }
+    $laptop = Find-ForgeLaptop ([string]$Options['Laptop'])   # fail early on a wrong name
+    if ($laptop -and $laptop.IntelRstPackage -and -not $Options['IntelRstPackage']) { $Options.IntelRstPackage = $laptop.IntelRstPackage }
 
     $work = $Options.WorkDir
     if (-not $work) { $work = Join-Path $env:SystemDrive 'Win11Forge-work' }
@@ -807,6 +915,12 @@ function Invoke-ForgeBuild {
         Write-ForgeLog "Step 4/6  Drivers and updates"
         $driverDirs = Get-ForgeDriverDirs -Options $Options -WorkDir $work
         Add-ForgeDrivers -MountDir $mountDir -DriverDirs $driverDirs
+        if ($laptop) {
+            # Installed into Windows only, not into Setup's boot.wim (Setup only needs the storage driver).
+            Write-ForgeLog "Laptop: $($laptop.name)"
+            $laptopDirs = @(Get-ForgeLaptopDriverDirs -Laptop $laptop -WorkDir $work)
+            Add-ForgeDrivers -MountDir $mountDir -DriverDirs $laptopDirs -SkipRst:([bool]$Options['IncludeIntelRst'])
+        }
         Add-ForgeUpdates -MountDir $mountDir -UpdatesDir $Options.UpdatesDir
         Copy-ForgeFirstLogon -MountDir $mountDir -Options $Options -AppPatterns $Options.RemoveApps
 
@@ -852,4 +966,4 @@ function Invoke-ForgeBuild {
 
 Export-ModuleMember -Function Set-ForgeLogger, Write-ForgeLog, Test-ForgeAdmin, Find-ForgeOscdimg, Get-ForgeHostLocale,
     Get-ForgeEditions, Get-ForgeUsbDisks, New-ForgeUnattend, Expand-ForgeTemplate, Get-ForgeTweaks, Invoke-ForgeBuild,
-    Dismount-ForgeSource, Write-ForgeIsoToUsb
+    Dismount-ForgeSource, Write-ForgeIsoToUsb, Get-ForgeLaptops, Find-ForgeLaptop

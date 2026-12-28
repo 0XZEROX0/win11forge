@@ -5,12 +5,13 @@
         powershell -ExecutionPolicy Bypass -STA -File .\Win11Forge.ps1
     Headless:
         powershell -ExecutionPolicy Bypass -File .\Win11Forge.ps1 -Config .\build.json
+        powershell -ExecutionPolicy Bypass -File .\Win11Forge.ps1 -ListLaptops     (names for "Laptop" in build.json)
     USB installer from a finished ISO (as Administrator):
         powershell -ExecutionPolicy Bypass -File .\Win11Forge.ps1 -ListUsb
         powershell -ExecutionPolicy Bypass -File .\Win11Forge.ps1 -WriteUsb .\Win11-Forge.iso -Disk 2 [-UsbFormat FAT32]
         (default exFAT: small FAT32 boot partition + exFAT for the rest; FAT32: one partition, install.wim split)
 #>
-param([string]$Config, [string]$WriteUsb, [int]$Disk = -1, [switch]$ListUsb, [ValidateSet('exFAT', 'FAT32')][string]$UsbFormat = 'exFAT')
+param([string]$Config, [string]$WriteUsb, [int]$Disk = -1, [switch]$ListUsb, [switch]$ListLaptops, [ValidateSet('exFAT', 'FAT32')][string]$UsbFormat = 'exFAT')
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
@@ -22,6 +23,11 @@ if ($Config) {
     $o = @{}
     (Get-Content -Raw $Config | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $o[$_.Name] = $_.Value }
     Invoke-ForgeBuild -Options $o
+    return
+}
+if ($ListLaptops) {
+    $l = @(Get-ForgeLaptops)
+    if ($l.Count) { $l | ForEach-Object { '{0,-32} {1}' -f $_.id, $_.name } } else { 'No laptop folders in drivers\.' }
     return
 }
 if ($ListUsb) {
@@ -98,6 +104,12 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
         </GroupBox>
         <GroupBox Header="3. Drivers (for wide laptop support)">
           <StackPanel>
+            <DockPanel Margin="0,0,0,4">
+              <TextBlock DockPanel.Dock="Left" Text="Laptop:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+              <Button Name="BtnLaptopFolder" DockPanel.Dock="Right" Content="Open folder"/>
+              <ComboBox Name="CmbLaptop"
+                ToolTip="A folder in drivers\ with this laptop's driver pack. Its drivers are installed into Windows, so they already work on the first desktop."/>
+            </DockPanel>
             <DockPanel>
               <Button Name="BtnDrivers" DockPanel.Dock="Right" Content="Browse..."/>
               <TextBox Name="TxtDrivers" ToolTip="Folder of extracted driver packs (.inf). Several folders: separate with ;"/>
@@ -193,6 +205,10 @@ if (-not ('ForgeApp' -as [type])) {
 $rstPkgs = @((Get-Content -Raw (Join-Path $Root 'config\intel-rst.json') | ConvertFrom-Json).packages)
 foreach ($p in $rstPkgs) { [void]$ui.CmbIntelRst.Items.Add(('{0}  (driver {1})' -f $p.name, $p.version)) }
 $ui.CmbIntelRst.SelectedIndex = [math]::Max(0, [array]::IndexOf(@($rstPkgs | ForEach-Object { [bool]($_.PSObject.Properties['default'] -and $_.default) }), $true))
+$laptops = @(Get-ForgeLaptops)
+[void]$ui.CmbLaptop.Items.Add('(none - generic build)')
+foreach ($l in $laptops) { [void]$ui.CmbLaptop.Items.Add($l.name) }
+$ui.CmbLaptop.SelectedIndex = 0
 $apps = (Get-Content -Raw (Join-Path $Root 'config\apps.json') | ConvertFrom-Json).apps | ForEach-Object {
     $a = New-Object ForgeApp; $a.Name = $_.name; $a.Match = $_.match; $a.Remove = [bool]$_.remove; $a
 }
@@ -260,6 +276,7 @@ function Get-Options {
         CleanupImage   = [bool]$ui.ChkCleanup.IsChecked
         UseEsd         = [bool]$ui.ChkEsd.IsChecked
         DriverDirs     = @($ui.TxtDrivers.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        Laptop         = if ($ui.CmbLaptop.SelectedIndex -gt 0) { $laptops[$ui.CmbLaptop.SelectedIndex - 1].id } else { $null }
         IncludeHostDrivers = [bool]$ui.ChkHostDrivers.IsChecked
         IncludeIntelRst = [bool]$ui.ChkIntelRst.IsChecked
         IntelRstPackage = if ($ui.CmbIntelRst.SelectedIndex -ge 0) { $rstPkgs[$ui.CmbIntelRst.SelectedIndex].id } else { $null }
@@ -296,6 +313,20 @@ $ui.TxtIso.Add_LostFocus({ if ($ui.TxtIso.Text -and $ui.CmbEdition.Items.Count -
 $ui.BtnDownload.Add_Click({
     Start-Process 'https://www.microsoft.com/software-download/windows11'
     Add-Log "Opened Microsoft's download page. Pick 'Download Windows 11 Disk Image (ISO) for x64 devices', then Browse to it here."
+})
+$ui.CmbLaptop.Add_SelectionChanged({
+    if ($ui.CmbLaptop.SelectedIndex -le 0) { return }
+    $l = $laptops[$ui.CmbLaptop.SelectedIndex - 1]
+    if ($l.IntelRstPackage) {
+        $i = [array]::IndexOf(@($rstPkgs | ForEach-Object { $_.id }), $l.IntelRstPackage)
+        if ($i -ge 0) { $ui.CmbIntelRst.SelectedIndex = $i; Add-Log "$($l.name): Intel RST/VMD set to $($rstPkgs[$i].name)." }
+    }
+    $hasDrivers = @(Get-ChildItem -LiteralPath $l.path -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.inf', '.exe', '.zip') }).Count
+    if (-not $hasDrivers) { Add-Log "$($l.name): the folder is still empty. Download the driver pack$(if ($l.page) { " from $($l.page)" }) into $($l.path)" }
+})
+$ui.BtnLaptopFolder.Add_Click({
+    $p = if ($ui.CmbLaptop.SelectedIndex -gt 0) { $laptops[$ui.CmbLaptop.SelectedIndex - 1].path } else { Join-Path $Root 'drivers' }
+    Start-Process explorer.exe -ArgumentList "`"$p`""
 })
 $ui.BtnDrivers.Add_Click({ $f = Select-Folder $ui.TxtDrivers.Text; if ($f) { $ui.TxtDrivers.Text = (@($ui.TxtDrivers.Text, $f) | Where-Object { $_ }) -join ';' } })
 $ui.BtnUpdates.Add_Click({ $f = Select-Folder $ui.TxtUpdates.Text; if ($f) { $ui.TxtUpdates.Text = $f } })
