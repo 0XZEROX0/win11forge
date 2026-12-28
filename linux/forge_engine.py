@@ -11,8 +11,9 @@ Same job as modules/Forge.Core.psm1, built on Linux tools instead of DISM:
 Differences from the Windows engine, by necessity:
   * Store apps are blocked offline (Deprovisioned registry keys, so they never install for the
     new account) and physically removed by firstlogon.ps1 on the first boot.
-  * Drivers are staged in C:\\Windows\\Setup\\Drivers and installed by pnputil during setup;
-    for ISO output they also go in \\$WinPEDriver$ so Windows Setup itself sees them.
+  * Drivers are staged in C:\\Windows\\Setup\\Drivers and installed by pnputil during setup (specialize pass,
+    before the first desktop); for ISO output the extra driver folders also go in \\$WinPEDriver$ so Windows
+    Setup itself sees them. Laptop folders (drivers/<laptop>/) go in the image only, not in Setup.
   * Windows To Go drives get their final boot files from Microsoft's bcdboot on the first boot,
     via a one-time mini Windows PE taken from the ISO. UEFI boot only.
 """
@@ -34,6 +35,8 @@ from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config"
+DRIVERS = ROOT / "drivers"
+RST_INF = re.compile(r"(?i)^iastor\w*\.inf$")   # Intel RST/VMD driver (iaStorVD, iaStorAC, ...)
 
 TOOLS_ISO = ["wimlib-imagex", "hivexregedit", "xorriso", "7z"]
 TOOLS_USB = ["parted", "mkfs.vfat", "wimlib-imagex", "lsblk", "wipefs", "mount", "umount", "findmnt"]
@@ -66,7 +69,8 @@ LCID_KEYBOARDS = {"en-US": "0409:00000409", "en-GB": "0809:00000809", "ar-SA": "
 
 INSTALL_HINT = ("Debian/Ubuntu: sudo apt install wimtools libwin-hivex-perl xorriso p7zip-full parted dosfstools exfatprogs ntfs-3g\n"
                 "Fedora:        sudo dnf install wimlib-utils hivex xorriso p7zip p7zip-plugins parted dosfstools exfatprogs ntfs-3g\n"
-                "Arch:          sudo pacman -S wimlib hivex libisoburn 7zip parted dosfstools exfatprogs ntfs-3g")
+                "Arch:          sudo pacman -S wimlib hivex libisoburn 7zip parted dosfstools exfatprogs ntfs-3g\n"
+                "Laptop driver .exe packs (Lenovo SCCM etc.) also need innoextract (same name on all three).")
 
 
 class ForgeError(Exception):
@@ -135,6 +139,59 @@ def pick_intel_rst(pkgs, want=None):
         raise ForgeError(f"IntelRstPackage '{want}' is not in config/intel-rst.json. Use one of: "
                          + ", ".join(p.get("id", p["version"]) for p in pkgs))
     return next((p for p in pkgs if p.get("default")), pkgs[0])
+
+
+# ---------------------------------------------------------------------- laptop driver folders
+def list_laptops(base=None):
+    """The laptop driver folders: each subfolder of drivers/ with a laptop.json (folders starting with _ are templates)."""
+    base = Path(base) if base else DRIVERS
+    out = []
+    for d in sorted(base.iterdir()) if base.is_dir() else []:
+        if d.is_dir() and not d.name.startswith(("_", ".")) and (d / "laptop.json").is_file():
+            out.append(laptop_info(d))
+    return out
+
+
+def laptop_info(folder):
+    folder = Path(folder)
+    info = {}
+    if (folder / "laptop.json").is_file():
+        try:
+            info = json.loads((folder / "laptop.json").read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ForgeError(f"{folder / 'laptop.json'} is not valid JSON: {e}")
+    info.setdefault("name", folder.name)
+    info["id"], info["path"] = folder.name, str(folder)
+    return info
+
+
+def find_laptop(want, base=None):
+    """A laptop by folder name (drivers/<name>), by its display name, or by a path to any folder."""
+    if not want:
+        return None
+    for lp in list_laptops(base):
+        if want in (lp["id"], lp["name"]):
+            return lp
+    if Path(want).expanduser().is_dir():
+        return laptop_info(Path(want).expanduser())
+    names = ", ".join(lp["id"] for lp in list_laptops(base)) or "none yet"
+    raise ForgeError(f"Laptop '{want}' not found in drivers/. Available: {names}")
+
+
+def driver_packs(folder):
+    """The .exe and .zip driver packs dropped at the top of a laptop folder."""
+    folder = Path(folder)
+    return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".exe", ".zip"))
+
+
+def loose_infs(folder):
+    """.inf files in a laptop folder itself (already-extracted drivers)."""
+    return [p for p in Path(folder).rglob("*.inf") if p.is_file()]
+
+
+def rst_infs(folder):
+    """Intel RST/VMD .inf files under a folder, relative to it."""
+    return sorted(p.relative_to(folder) for p in Path(folder).rglob("*.inf") if RST_INF.match(p.name))
 
 
 class Engine:
@@ -425,10 +482,84 @@ class Engine:
         self.log(f"  Intel RST/VMD {ver} ({p['name']}): {n} file(s) extracted")
         return dest
 
+    # ------------------------------------------------------------------ laptop driver folders
+    def laptop_drivers(self, work, lp):
+        """Folders with the extracted drivers of one laptop: the laptop folder itself when it holds .inf files, plus
+        each .exe (Inno Setup packs such as Lenovo's SCCM packages, unpacked with innoextract, nothing is run) and
+        .zip dropped in it, unpacked once into the work folder."""
+        folder = Path(lp["path"])
+        dirs = []
+        if loose_infs(folder):
+            dirs.append(folder)
+        for pack in driver_packs(folder):
+            st = pack.stat()
+            stamp = f"{st.st_size}:{int(st.st_mtime)}"
+            dest = work / "laptops" / lp["id"] / re.sub(r"[^\w.-]", "_", pack.stem)
+            mark = dest / ".win11forge-extracted"
+            if not (mark.is_file() and mark.read_text() == stamp):
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.mkdir(parents=True)
+                self.log(f"  unpacking {pack.name}")
+                if pack.suffix.lower() == ".zip":
+                    try:
+                        with zipfile.ZipFile(pack) as z:
+                            z.extractall(dest)   # extractall drops absolute paths and '..'
+                    except zipfile.BadZipFile as e:
+                        raise ForgeError(f"{pack} is not a valid zip: {e}")
+                else:
+                    if not shutil.which("innoextract"):
+                        raise ForgeError(f"{pack.name} needs innoextract to unpack on Linux (sudo apt install innoextract),"
+                                         " or unpack it on Windows and put the extracted folder in " + str(folder))
+                    p = subprocess.run(["innoextract", "--silent", "--extract", "--output-dir", str(dest), str(pack)],
+                                       capture_output=True, text=True)
+                    if p.returncode != 0:
+                        raise ForgeError(f"Could not unpack {pack.name} with innoextract (it may not be an Inno Setup "
+                                         f"package). Unpack it yourself and put the folder in {folder}.\n"
+                                         + (p.stdout + p.stderr)[-800:])
+                mark.write_text(stamp)
+            if not loose_infs(dest):
+                self.log(f"  {pack.name}: no drivers (.inf) inside, skipped")
+                continue
+            dirs.append(dest)
+        if not dirs:
+            page = next((d.get("page") for d in lp.get("downloads", []) if d.get("page")), "")
+            raise ForgeError(f"The {lp['name']} folder has no drivers yet ({folder}).\n"
+                             "Download the driver pack into it" + (f" from {page}" if page else "") +
+                             " (the .exe as it comes, or extracted folders).")
+        return dirs
+
+    def laptop_cmds(self, work, lp, skip_rst):
+        """wimlib update commands that put a laptop's drivers in C:\\Windows\\Setup\\Drivers\\laptopN, where the answer
+        file's pnputil step installs them. With skip_rst, the laptop's own Intel RST/VMD .inf files are left out."""
+        cmds = []
+        q = lambda s: '"' + str(s).replace('"', '') + '"'
+        # Into the Windows image only (installed by pnputil before the first desktop), not into Setup's $WinPEDriver$.
+        for i, d in enumerate(self.laptop_drivers(work, lp)):
+            tgt = f"/Windows/Setup/Drivers/laptop{i}"
+            n = len(loose_infs(d))
+            cmds.append(f"add {q(d)} {q(tgt)}")
+            cmds.append(f"delete --force {q(tgt + '/.win11forge-extracted')}")
+            if Path(d) == Path(lp["path"]):  # the laptop folder itself: leave its packs and notes out of the image
+                for extra in [*driver_packs(d), d / "laptop.json", d / "README.md"]:
+                    if extra.is_file():
+                        cmds.append(f"delete --force {q(tgt + '/' + extra.name)}")
+            skip = rst_infs(d) if skip_rst else []
+            for rel in skip:  # one Intel RST/VMD version per build: the one chosen above wins
+                cmds.append(f"delete --force {q(tgt + '/' + rel.as_posix())}")
+            if skip:
+                self.log(f"  left out the laptop's own Intel RST/VMD driver ({', '.join(r.name for r in skip)}): "
+                         "this build already has one, and two versions make the disk show up only some of the time")
+            self.log(f"  {lp['name']}: staging {n - len(skip)} driver(s) from {d}")
+        return cmds
+
     # ------------------------------------------------------------------ build
     def build(self, o):
         o = dict(o)
         o.setdefault("AutoLogon", True)
+        lp0 = find_laptop(o.get("Laptop"))  # fail early on a wrong name
+        if lp0 and lp0.get("IntelRstPackage") and not o.get("IntelRstPackage"):
+            o["IntelRstPackage"] = lp0["IntelRstPackage"]
         o.setdefault("RemoveApps", [a["match"] for a in load_json("apps.json")["apps"] if a["remove"]])
         if not o.get("UserName"):
             raise ForgeError("A user name is required.")
@@ -484,6 +615,9 @@ class Engine:
         edited = self.edit_hives(hives, o, fams)
 
         self.log("Step 4/6  Drivers, scripts and answer file")
+        lp = find_laptop(o.get("Laptop"))
+        if lp:
+            self.log(f"Laptop: {lp['name']}")
         cmds = []
         q = lambda s: '"' + str(s).replace('"', '') + '"'
         for h in edited:
@@ -509,6 +643,8 @@ class Engine:
                 continue
             self.log(f"  staging {n} driver(s) from {d}")
             cmds.append(f"add {q(d)} \"/Windows/Setup/Drivers/pack{i}\"")
+        if lp:
+            cmds += self.laptop_cmds(work, lp, bool(o.get("IncludeIntelRst")))
         if o.get("IncludeHostDrivers"):
             self.log("  (\"this PC's drivers\" only applies on Windows; ignored on Linux)")
         if o["Mode"] == "WTG":

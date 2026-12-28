@@ -5,3 +5,7 @@ __pycache__/
 *.esd
 work/
 tools/intel-rst/
+# laptop driver packs are too big for git; keep only the profile and notes
+drivers/*/*
+!drivers/*/laptop.json
+!drivers/*/README.md

@@ -5,6 +5,7 @@ Win11Forge for Linux.
   GUI:        sudo ./win11forge.sh              (sudo only needed for Windows To Go)
   Headless:   ./win11forge.sh --config build.json
   Editions:   ./win11forge.sh --list-editions Win11.iso
+  Laptops:    ./win11forge.sh --list-laptops         (names for "Laptop" in build.json)
   USB stick:  sudo ./win11forge.sh --list-usb
               sudo ./win11forge.sh --write-usb Win11-Forge.iso --disk /dev/sdX [--usb-format fat32]
 """
@@ -20,13 +21,15 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forge_engine import Engine, ForgeError, INSTALL_HINT, WINDOWS_TZ_CHOICES, host_defaults, load_json  # noqa: E402
+from forge_engine import (Engine, ForgeError, INSTALL_HINT, WINDOWS_TZ_CHOICES, DRIVERS, host_defaults,  # noqa: E402
+                          list_laptops, load_json)
 
 
 def cli():
     ap = argparse.ArgumentParser(description="Win11Forge: debloated Windows 11 ISO or Windows To Go, straight to the desktop.")
     ap.add_argument("--config", help="JSON file with build options (same keys as the Windows version)")
     ap.add_argument("--list-editions", metavar="ISO")
+    ap.add_argument("--list-laptops", action="store_true", help="list the laptop driver folders in drivers/")
     ap.add_argument("--unattend", metavar="OUT.xml", help="only write the answer file, using --config options")
     ap.add_argument("--list-usb", action="store_true", help="list the USB drives an ISO can be written to")
     ap.add_argument("--write-usb", metavar="ISO", help="erase a USB drive and make it a bootable installer from this ISO")
@@ -38,6 +41,13 @@ def cli():
     ap.add_argument("--progress-lines", action="store_true", help=argparse.SUPPRESS)  # used by the GUI
     a = ap.parse_args()
     eng = Engine()
+    if a.list_laptops:
+        lps = list_laptops()
+        for lp in lps:
+            print(f"{lp['id']:<32} {lp['name']}")
+        if not lps:
+            print("No laptop folders in drivers/.")
+        return 0
     if a.list_usb:
         disks = eng.usb_disks()
         for d in disks:
@@ -326,6 +336,25 @@ def gui():
     g = card("3  Drivers", "Windows already has drivers for most touchpads, touchscreens, webcams and audio, and gets "
                            "the rest from Windows Update. Add extracted Wi-Fi and OEM driver packs (.inf) here. "
                            "Pick more than one folder to add them all.")
+    laptops = list_laptops()
+    f = ttk.Frame(g, style="Card.TFrame")
+    f.pack(fill="x", pady=(0, 2))
+    ttk.Label(f, text="Laptop", style="Card.TLabel").pack(side="left", padx=(0, 6))
+    cmb_lap = ttk.Combobox(f, state="readonly", width=10, values=["(none - generic build)"] + [x["name"] for x in laptops])
+    cmb_lap.current(0)
+    cmb_lap.pack(side="left", fill="x", expand=True)
+
+    def open_laptop_folder():
+        i = cmb_lap.current()
+        path = laptops[i - 1]["path"] if i > 0 else str(DRIVERS)
+        try:
+            subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            logq.put(f"Driver folder: {path}")
+    ttk.Button(f, text="Open folder", command=open_laptop_folder).pack(side="left", padx=(6, 0))
+    ttk.Label(g, text="Pick a laptop folder from drivers/ and its drivers are installed into Windows, so they already "
+                      "work on the first desktop. Add a laptop by copying drivers/_template.",
+              style="Hint.TLabel", wraplength=px(500), justify="left").pack(anchor="w", pady=(0, 4))
     ttk.Checkbutton(g, text="Add Intel RST/VMD storage driver (downloaded from Intel)", variable=b["rst"]).pack(anchor="w")
     f = ttk.Frame(g, style="Card.TFrame")
     f.pack(fill="x", pady=(2, 0))
@@ -336,6 +365,21 @@ def gui():
     cmb_rst.current(next((i for i, x in enumerate(rst_pkgs) if x.get("default")), 0))
     cmb_rst.pack(side="left", fill="x", expand=True)
     b["rst"].trace_add("write", lambda *_: cmb_rst.configure(state="readonly" if b["rst"].get() else "disabled"))
+
+    def on_laptop(_=None):
+        i = cmb_lap.current()
+        if i <= 0:
+            return
+        lp = laptops[i - 1]
+        ids = [x.get("id") for x in rst_pkgs]
+        if lp.get("IntelRstPackage") in ids:
+            cmb_rst.current(ids.index(lp["IntelRstPackage"]))
+            logq.put(f"{lp['name']}: Intel RST/VMD set to {rst_pkgs[ids.index(lp['IntelRstPackage'])]['name']}.")
+        if not any(p.suffix.lower() in (".inf", ".exe", ".zip") for p in Path(lp["path"]).rglob("*") if p.is_file()):
+            page = next((d.get("page") for d in lp.get("downloads", []) if d.get("page")), "")
+            logq.put(f"{lp['name']}: the folder is still empty. Download the driver pack"
+                     + (f" from {page}" if page else "") + f" into {lp['path']}")
+    cmb_lap.bind("<<ComboboxSelected>>", on_laptop)
     ttk.Label(g, text="Lets Windows Setup see the disk on Intel laptops with VMD on, so you don't have to change the BIOS. "
                       "One driver version per build: mixing versions makes the disk show up only some of the time.",
               style="Hint.TLabel", wraplength=px(500), justify="left").pack(anchor="w", pady=(0, 4))
@@ -470,6 +514,7 @@ def gui():
             "IncludeIntelRst": b["rst"].get(),
             "IntelRstPackage": rst_pkgs[max(cmb_rst.current(), 0)].get("id"),
             "DriverDirs": [x.strip() for x in v["drivers"].get().split(";") if x.strip()],
+            "Laptop": laptops[cmb_lap.current() - 1]["id"] if cmb_lap.current() > 0 else None,
             "UserName": v["user"].get().strip(), "Password": v["pass"].get(), "ComputerName": v["pc"].get().strip(),
             "Locale": v["locale"].get().strip(), "Keyboard": v["kbd"].get().strip(), "TimeZone": v["tz"].get().strip(),
             "AutoLogon": b["autologon"].get(), "BypassHardware": b["bypass"].get(), "OutputIso": v["out"].get(),
