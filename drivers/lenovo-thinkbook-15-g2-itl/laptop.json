@@ -1,6 +1,8 @@
 {
   "name": "Lenovo ThinkBook 15 G2 ITL",
-  "machineTypes": ["20VE"],
+  "machineTypes": [
+    "20VE"
+  ],
   "cpu": "Intel 11th Gen Core (Tiger Lake)",
   "IntelRstPackage": "gen10-11",
   "exeSigner": "Lenovo",
@@ -9,7 +11,12 @@
       "name": "SCCM Package for Windows 11 (64-bit) - ThinkBook 14 G2 ITL, ThinkBook 15 G2 ITL",
       "id": "DS556659",
       "page": "https://pcsupport.lenovo.com/downloads/DS556659",
-      "note": "One .exe with every driver for this laptop (chipset, graphics, audio, camera, touchpad, Wi-Fi, Bluetooth, card reader). Put the .exe in this folder as it comes."
+      "note": "One .exe with every driver for this laptop (chipset, graphics, audio, camera, touchpad, Wi-Fi, Bluetooth, card reader). Put the .exe in this folder as it comes.",
+      "version": "W1164 v2 (2022-05-10)",
+      "file": "thinkbook_14itu_15itu_w1164_v2.exe",
+      "url": "https://download.lenovo.com/consumer/mobiles/thinkbook_14itu_15itu_w1164_v2.exe",
+      "size": 1418622032,
+      "sha256": "e8c370103364198136752249ba590822ba7b4b9c0fe4048308f7e6a83f89e644"
     }
   ]
 }
