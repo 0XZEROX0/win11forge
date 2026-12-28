@@ -121,6 +121,8 @@ For full **offline** support, put extracted driver packs (`.inf` files, not `.ex
 On a Windows host you can also tick **"Also include all drivers from this PC"**.
 Drivers go into both the installed Windows and Windows Setup.
 On Linux they are staged in `C:\Windows\Setup\Drivers` (installed with `pnputil` during setup) and in `\$WinPEDriver$` on the ISO.
+For Windows Setup itself, the Linux engine also puts them in `boot.wim` (`X:\Win11Forge\drivers`) and makes Setup's start
+command run `drvload` on each one first, so drives behind Intel VMD show up in the disk list (`$WinPEDriver$` alone wasn't enough).
 
 ## Windows To Go notes
 

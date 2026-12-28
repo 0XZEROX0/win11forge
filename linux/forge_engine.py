@@ -715,6 +715,48 @@ class Engine:
         finally:
             os.unlink(name)
 
+    def winpe_driver_hook(self, media, work, drivers):
+        """Load the extra drivers (Intel RST/VMD above all) into the running Windows Setup before it lists the disks.
+        The Windows engine adds them to boot.wim with DISM; Linux has no DISM, and $WinPEDriver$ alone did not bring
+        up NVMe drives behind Intel VMD (seen on a ThinkBook 15 G2 ITL booted through Ventoy). So Setup's boot.wim
+        (index 2) gets the drivers in X:\\Win11Forge\\drivers and its start command (HKLM\\SYSTEM\\Setup CmdLine) runs
+        drvload on each .inf first, then starts Setup as before."""
+        boot = media / "sources" / "boot.wim"
+        if not drivers or not boot.is_file():
+            return
+        count = sum(1 for _ in self.parse_info(self.run(["wimlib-imagex", "info", boot], capture=True, quiet=True)))
+        index = "2" if count >= 2 else "1"
+        hw = work / "boot-hive"
+        if hw.exists():
+            shutil.rmtree(hw)
+        hw.mkdir()
+        self.run(["wimlib-imagex", "extract", boot, index, HIVE_WIM_PATH["SYS"], f"--dest-dir={hw}", "--no-acls"], quiet=True)
+        hive = hw / "SYSTEM"
+        orig = ""
+        if shutil.which("hivexget"):
+            p = subprocess.run(["hivexget", str(hive), "\\Setup", "CmdLine"], capture_output=True, text=True)
+            orig = p.stdout.strip() if p.returncode == 0 else ""
+        if "win11forge" in orig.lower():
+            return  # already hooked (re-run on the same media)
+        orig = orig or r"X:\sources\setup.exe"
+        cmd = hw / "load-drivers.cmd"
+        cmd.write_text("@echo off\r\n"
+                       "rem Win11Forge: load storage/extra drivers before Windows Setup lists the disks\r\n"
+                       "for /r X:\\Win11Forge\\drivers %%i in (*.inf) do drvload \"%%i\"\r\n"
+                       f"{orig}\r\n", encoding="ascii")
+        esc = r"cmd.exe /c X:\Win11Forge\load-drivers.cmd".replace("\\", "\\\\")
+        self.merge_reg(hive, "SYS", f'Windows Registry Editor Version 5.00\n\n[{HIVE_PREFIX["SYS"]}\\Setup]\n"CmdLine"="{esc}"\n')
+        q = lambda x: '"' + str(x).replace('"', '') + '"'
+        cmds = [f"add {q(hive)} {q(HIVE_WIM_PATH['SYS'])}",
+                f"delete --force {q(HIVE_WIM_PATH['SYS'] + '.LOG1')}", f"delete --force {q(HIVE_WIM_PATH['SYS'] + '.LOG2')}",
+                f"add {q(cmd)} \"/Win11Forge/load-drivers.cmd\""]
+        for i, d in enumerate(drivers):
+            cmds.append(f"add {q(d)} \"/Win11Forge/drivers/pack{i}\"")
+            cmds.append(f"delete --force \"/Win11Forge/drivers/pack{i}/.complete\"")
+        self.wim_update(boot, cmds, index=index)
+        shutil.rmtree(hw, ignore_errors=True)
+        self.log(f"  Windows Setup (boot.wim index {index}) loads {len(drivers)} driver folder(s) with drvload before it starts")
+
     # ------------------------------------------------------------------ outputs
     def make_iso(self, o, media, work, stage, drivers):
         self.log("Step 5/6  Compressing image")
@@ -737,6 +779,7 @@ class Engine:
             dst.unlink()
         for i, d in enumerate(drivers):
             shutil.copytree(d, media / "$WinPEDriver$" / f"pack{i}", dirs_exist_ok=True)
+        self.winpe_driver_hook(media, work, drivers)
         if o.get("WipeDisk0"):  # finds the internal disk for the answer file's wipe step
             (media / "Win11Forge").mkdir(exist_ok=True)
             shutil.copy(ROOT / "scripts" / "pick-disk.cmd", media / "Win11Forge" / "pick-disk.cmd")
