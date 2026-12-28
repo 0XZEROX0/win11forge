@@ -114,19 +114,47 @@ def carve_zips(data):
             continue
 
 
+def inf_text(data):
+    """Decode an .inf (Intel ships UTF-16 LE with a BOM, others ANSI/UTF-8)."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16")
+    if data[:3] == b"\xef\xbb\xbf":
+        return data[3:].decode("utf-8", "replace")
+    return data.decode("latin-1")
+
+
+def inf_source_files(text):
+    """File names an .inf needs beside it: [SourceDisksFiles] and [SourceDisksFiles.amd64]."""
+    names, on = set(), False
+    for raw in text.splitlines():
+        line = raw.split(";", 1)[0].strip()
+        if line.startswith("["):
+            on = re.fullmatch(r"(?i)\[\s*SourceDisksFiles(\.amd64)?\s*\]", line) is not None
+        elif on and line:
+            name = line.split("=", 1)[0].strip().strip('"')
+            if name:
+                names.add(name.lower())
+    return names
+
+
 def extract_intel_rst(exe_bytes, dest):
-    """Write the F6 VMD driver files (iaStorVD*.inf/.sys/.cat) from an Intel SetupRST.exe into dest.
-    The files all come from ONE embedded zip (the first that has an .inf, a .sys and a .cat), so an .inf is never
-    paired with a .sys or .cat from another build, which would break its signature. Returns the number of files written."""
+    """Write Intel's complete VMD driver (iaStorVD.inf and every file it needs) from a SetupRST.exe into dest.
+    The files all come from ONE embedded zip: the folder that holds iaStorVD.inf, taken whole, and only when it has
+    every file the .inf's [SourceDisksFiles] lists. (Taking only .inf/.sys/.cat broke Windows Setup with 0x80070002:
+    the 18.x .inf also copies iaStorAfs.sys, RstMwService.exe and others.) Returns the number of files written."""
     dest = Path(dest)
     for z in carve_zips(exe_bytes):
-        names = [i for i in z.namelist() if re.fullmatch(r"(?i)iaStorVD\w*\.(inf|sys|cat)", Path(i).name)]
-        if {Path(x).suffix.lower() for x in names} != {".inf", ".sys", ".cat"}:
-            continue
-        dest.mkdir(parents=True, exist_ok=True)
-        for name in names:
-            (dest / Path(name).name).write_bytes(z.read(name))
-        return len(names)
+        for inf in [i for i in z.namelist() if Path(i).name.lower() == "iastorvd.inf"]:
+            folder = inf.rsplit("/", 1)[0] + "/" if "/" in inf else ""
+            files = [i for i in z.namelist() if i.startswith(folder) and "/" not in i[len(folder):] and not i.endswith("/")]
+            have = {Path(i).name.lower() for i in files}
+            need = inf_source_files(inf_text(z.read(inf)))
+            if not need or not need <= have or "iastorvd.cat" not in have:
+                continue
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in files:
+                (dest / Path(name).name).write_bytes(z.read(name))
+            return len(files)
     return 0
 
 
@@ -452,8 +480,8 @@ class Engine:
         p = pick_intel_rst(load_json("intel-rst.json")["packages"], want)
         ver = p["version"]
         dest = work / "intel-rst" / ver / "driver"
-        # .one-zip marks a folder extracted by the current code (older builds could mix files from several zips)
-        if (dest / ".one-zip").is_file() and any(dest.glob("*.inf")):
+        # .complete marks a folder extracted by the current code. Older .one-zip folders lack files the .inf needs.
+        if (dest / ".complete").is_file() and any(dest.glob("*.inf")):
             self.log(f"  Intel RST/VMD {ver} ({p['name']}): cached")
             return dest
         data = None
@@ -480,8 +508,8 @@ class Engine:
             shutil.rmtree(dest)
         n = extract_intel_rst(data, dest)
         if n == 0:
-            raise ForgeError(f"Intel RST/VMD {ver}: no complete iaStorVD driver (.inf + .sys + .cat) found inside SetupRST.exe.")
-        (dest / ".one-zip").write_text(ver)
+            raise ForgeError(f"Intel RST/VMD {ver}: no complete iaStorVD driver (the .inf and every file it lists) found inside SetupRST.exe.")
+        (dest / ".complete").write_text(ver)
         self.log(f"  Intel RST/VMD {ver} ({p['name']}): {n} file(s) extracted")
         return dest
 
