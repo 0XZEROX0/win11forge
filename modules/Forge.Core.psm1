@@ -499,20 +499,34 @@ function Select-ForgeIntelRst {
     return @($Packages)[0]
 }
 
+function Get-ForgeInfSourceFiles([string]$Text) {
+    <# File names an .inf needs beside it: [SourceDisksFiles] and [SourceDisksFiles.amd64], lower case. #>
+    $names = @(); $on = $false
+    foreach ($raw in ($Text -split "`r?`n")) {
+        $line = ($raw -split ';', 2)[0].Trim()
+        if ($line.StartsWith('[')) { $on = $line -match '^\[\s*SourceDisksFiles(\.amd64)?\s*\]$' }
+        elseif ($on -and $line) {
+            $name = ($line -split '=', 2)[0].Trim().Trim('"')
+            if ($name) { $names += $name.ToLower() }
+        }
+    }
+    return @($names | Sort-Object -Unique)
+}
+
 function Get-ForgeIntelRst {
     <#
       Intel RST/VMD storage driver for Windows Setup. Takes ONE package from config\intel-rst.json (IntelRstPackage,
       or the default): the versions share the iaStorVD driver name, and Microsoft warns that mixing versions of one
       driver on install media makes Setup load whichever it meets first and mark the others bad. Downloads Intel's
-      official SetupRST.exe (or uses a copy in tools\intel-rst), checks its SHA-256, and takes the F6 "Load driver"
-      files (iaStorVD*.inf/.sys/.cat) out of one zip archive embedded in it. The installer is never run.
+      official SetupRST.exe (or uses a copy in tools\intel-rst), checks its SHA-256, and takes the complete iaStorVD
+      driver (the .inf and every file it lists) out of one zip archive embedded in it. The installer is never run.
       Returns the driver folder.
     #>
     param([string]$WorkDir, [string]$Want)
     $p    = Select-ForgeIntelRst -Packages (Get-ForgeConfig 'intel-rst.json').packages -Want $Want
     $dest = Join-Path $WorkDir "intel-rst\$($p.version)\driver"
-    # .one-zip marks a folder extracted by the current code (older builds could mix files from several zips)
-    if ((Test-Path (Join-Path $dest '.one-zip')) -and @(Get-ChildItem $dest -Filter *.inf).Count) {
+    # .complete marks a folder extracted by the current code. Older .one-zip folders lack files the .inf needs.
+    if ((Test-Path (Join-Path $dest '.complete')) -and @(Get-ChildItem $dest -Filter *.inf).Count) {
         Write-ForgeLog "  Intel RST/VMD $($p.version) ($($p.name)): cached"
         return $dest
     }
@@ -544,7 +558,9 @@ function Get-ForgeIntelRst {
     }
     if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
     # Find each embedded zip from its end-of-central-directory record. Latin-1 maps bytes 1:1 to chars.
-    # All files come from the first zip that has an .inf, a .sys and a .cat, so a signed set is never mixed.
+    # All files come from ONE zip folder: the one holding iaStorVD.inf, taken whole and only when it has every file the
+    # .inf's [SourceDisksFiles] lists (the 18.x .inf also copies iaStorAfs.sys, RstMwService.exe and others; leaving
+    # them out made Windows Setup fail with 0x80070002). A signed set is never mixed.
     $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     $eocd = 'PK' + [char]5 + [char]6
     $n = 0; $pos = 0
@@ -560,11 +576,17 @@ function Get-ForgeIntelRst {
             $ms  = [IO.MemoryStream]::new($bytes, [int]$start, [int]($e + 22 + $clen - $start), $false)
             $zip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
         } catch { continue }
-        $entries = @($zip.Entries | Where-Object { $_.Name -match '^iaStorVD\w*\.(inf|sys|cat)$' })
-        $exts = @($entries | ForEach-Object { [IO.Path]::GetExtension($_.Name).ToLower() } | Sort-Object -Unique)
-        if ($exts.Count -eq 3) {
+        foreach ($infEntry in @($zip.Entries | Where-Object { $_.Name -ieq 'iaStorVD.inf' })) {
+            if ($n) { break }
+            $folder = $infEntry.FullName.Substring(0, $infEntry.FullName.Length - $infEntry.Name.Length)
+            $files = @($zip.Entries | Where-Object { $_.Name -and $_.FullName.StartsWith($folder) -and $_.FullName.Substring($folder.Length) -notmatch '/' })
+            $have = @($files | ForEach-Object { $_.Name.ToLower() })
+            $rd = New-Object IO.StreamReader($infEntry.Open(), [Text.Encoding]::Default, $true)   # honours the UTF-16 BOM
+            try { $need = @(Get-ForgeInfSourceFiles $rd.ReadToEnd()) } finally { $rd.Dispose() }
+            $missing = @($need | Where-Object { $have -notcontains $_ })
+            if (-not $need.Count -or $missing.Count -or $have -notcontains 'iastorvd.cat') { continue }
             New-Item -ItemType Directory -Path $dest -Force | Out-Null
-            foreach ($w in $entries) {
+            foreach ($w in $files) {
                 $src = $w.Open(); $dst = [IO.File]::Create((Join-Path $dest $w.Name))
                 try { $src.CopyTo($dst) } finally { $dst.Dispose(); $src.Dispose() }
                 $n++
@@ -572,8 +594,8 @@ function Get-ForgeIntelRst {
         }
         $zip.Dispose()
     }
-    if ($n -eq 0) { throw "Intel RST/VMD $($p.version): no complete iaStorVD driver (.inf + .sys + .cat) found inside SetupRST.exe." }
-    Set-Content -Path (Join-Path $dest '.one-zip') -Value $p.version
+    if ($n -eq 0) { throw "Intel RST/VMD $($p.version): no complete iaStorVD driver (the .inf and every file it lists) found inside SetupRST.exe." }
+    Set-Content -Path (Join-Path $dest '.complete') -Value $p.version
     Write-ForgeLog "  Intel RST/VMD $($p.version) ($($p.name)): $n file(s) extracted"
     return $dest
 }
