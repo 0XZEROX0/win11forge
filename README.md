@@ -163,8 +163,9 @@ winpe-finish/              one-time boot fix-up used by Linux-built Windows To G
 - **Intel RST/VMD option:** download, SHA-256 check and extraction tested on Linux (Python) and in PowerShell 7; both
   give byte-identical `iaStorVD` files. Not yet tried on a real VMD laptop.
 - **Laptop driver folders:** listing, lookup, .zip unpacking, leaving out the pack's RST driver, and the image layout
-  were tested on Linux (Python + wimlib) and in PowerShell 7 (DISM calls stubbed). Lenovo's real SCCM .exe was not
-  unpacked here (download.lenovo.com is blocked from the build container), and no build has run on the ThinkBook yet.
+  were tested on Linux (Python + wimlib) and in PowerShell 7 (DISM calls stubbed). Lenovo's real ThinkBook 15 G2 ITL
+  SCCM pack (1.32 GB .exe, 4.5 GB unpacked, 392 .inf) unpacks with innoextract and stages 391 drivers with its one
+  iaStorVD.inf left out. No build has run on the ThinkBook yet.
 - **Answer file:** generated for ISO, ISO with wipe, and WTG modes, and parsed as valid XML.
 - **Write ISO to USB (Linux):** partitioning, the copy with progress, the >4 GB split and the drive filter were tested on
   a loop device and fake disk lists, and the drive picker in the GUI. The exFAT layout was tested with a real

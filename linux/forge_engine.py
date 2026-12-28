@@ -184,14 +184,17 @@ def driver_packs(folder):
     return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".exe", ".zip"))
 
 
-def loose_infs(folder):
-    """.inf files in a laptop folder itself (already-extracted drivers)."""
-    return [p for p in Path(folder).rglob("*.inf") if p.is_file()]
+def find_infs(folder):
+    """.inf files under a folder, any case (vendor packs mix .inf and .INF; rglob("*.inf") is case-sensitive on Linux)."""
+    return [p for p in Path(folder).rglob("*") if p.suffix.lower() == ".inf" and p.is_file()]
+
+
+loose_infs = find_infs
 
 
 def rst_infs(folder):
     """Intel RST/VMD .inf files under a folder, relative to it."""
-    return sorted(p.relative_to(folder) for p in Path(folder).rglob("*.inf") if RST_INF.match(p.name))
+    return sorted(p.relative_to(folder) for p in find_infs(folder) if RST_INF.match(p.name))
 
 
 class Engine:
@@ -637,7 +640,7 @@ class Engine:
         if o.get("IncludeIntelRst"):
             drivers.append(str(self.intel_rst(work, o.get("IntelRstPackage"))))
         for i, d in enumerate(drivers):
-            n = len(list(Path(d).rglob("*.inf")))
+            n = len(find_infs(d))
             if n == 0:
                 self.log(f"  no .inf files in {d} (extract .exe/.zip driver packs first)")
                 continue
