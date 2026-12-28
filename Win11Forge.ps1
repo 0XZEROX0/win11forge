@@ -104,6 +104,11 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
             </DockPanel>
             <CheckBox Name="ChkIntelRst" IsChecked="True" Content="Add Intel RST/VMD storage driver (downloaded from Intel)"
               ToolTip="Lets Windows Setup see the disk on Intel laptops with VMD on, so you don't have to change the BIOS. Official Intel SetupRST.exe, checked against Intel's SHA-256."/>
+            <DockPanel Margin="20,2,0,0">
+              <TextBlock DockPanel.Dock="Left" Text="For laptops with" VerticalAlignment="Center" Margin="0,0,6,0"/>
+              <ComboBox Name="CmbIntelRst" IsEnabled="{Binding IsChecked, ElementName=ChkIntelRst}"
+                ToolTip="One driver version per build. The versions share one driver name, and mixing them makes the disk show up only some of the time."/>
+            </DockPanel>
             <CheckBox Name="ChkHostDrivers" Content="Also include all drivers from this PC"/>
             <DockPanel Margin="0,4,0,0">
               <Button Name="BtnUpdates" DockPanel.Dock="Right" Content="Browse..."/>
@@ -140,7 +145,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
                 <TextBox Name="TxtOutIso"/>
               </DockPanel>
               <CheckBox Name="ChkEsd" Content="Maximum compression (ESD, smaller ISO, slower build)"/>
-              <CheckBox Name="ChkWipe" Content="Fully hands-off: wipe the laptop's disk 0 without asking" Foreground="#B42318"/>
+              <CheckBox Name="ChkWipe" Content="Fully hands-off: wipe the laptop's internal disk without asking" Foreground="#B42318"/>
             </StackPanel>
             <RadioButton Name="RadWtg" GroupName="Out" Content="Windows To Go (run Windows from a USB flash drive or external SSD)"/>
             <StackPanel Name="PnlWtg" Margin="22,2,0,0" IsEnabled="False">
@@ -185,6 +190,9 @@ Set-ForgeLogger -Logger { param($m) Add-Log $m }
 if (-not ('ForgeApp' -as [type])) {
     Add-Type -TypeDefinition 'public class ForgeApp { public string Name { get; set; } public string Match { get; set; } public bool Remove { get; set; } }'
 }
+$rstPkgs = @((Get-Content -Raw (Join-Path $Root 'config\intel-rst.json') | ConvertFrom-Json).packages)
+foreach ($p in $rstPkgs) { [void]$ui.CmbIntelRst.Items.Add(('{0}  (driver {1})' -f $p.name, $p.version)) }
+$ui.CmbIntelRst.SelectedIndex = [math]::Max(0, [array]::IndexOf(@($rstPkgs | ForEach-Object { [bool]($_.PSObject.Properties['default'] -and $_.default) }), $true))
 $apps = (Get-Content -Raw (Join-Path $Root 'config\apps.json') | ConvertFrom-Json).apps | ForEach-Object {
     $a = New-Object ForgeApp; $a.Name = $_.name; $a.Match = $_.match; $a.Remove = [bool]$_.remove; $a
 }
@@ -254,6 +262,7 @@ function Get-Options {
         DriverDirs     = @($ui.TxtDrivers.Text -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         IncludeHostDrivers = [bool]$ui.ChkHostDrivers.IsChecked
         IncludeIntelRst = [bool]$ui.ChkIntelRst.IsChecked
+        IntelRstPackage = if ($ui.CmbIntelRst.SelectedIndex -ge 0) { $rstPkgs[$ui.CmbIntelRst.SelectedIndex].id } else { $null }
         UpdatesDir     = $ui.TxtUpdates.Text
         UserName       = $ui.TxtUser.Text.Trim()
         Password       = $ui.TxtPass.Password
@@ -299,7 +308,7 @@ $modeChanged = { $ui.PnlIso.IsEnabled = [bool]$ui.RadIso.IsChecked; $ui.PnlWtg.I
 $ui.RadIso.Add_Checked($modeChanged); $ui.RadWtg.Add_Checked($modeChanged)
 $ui.BtnRefreshUsb.Add_Click({ Update-Usb })
 $ui.ChkWipe.Add_Checked({
-    $r = [Windows.MessageBox]::Show("With this on, the installer erases the first internal disk of whatever laptop boots it, without asking. Only use this ISO/USB on machines you mean to wipe.`n`nKeep it on?", 'Win11Forge', 'YesNo', 'Warning')
+    $r = [Windows.MessageBox]::Show("With this on, the installer erases the first internal disk (never a USB drive) of whatever laptop boots it, without asking. Only use this ISO/USB on machines you mean to wipe.`n`nKeep it on?", 'Win11Forge', 'YesNo', 'Warning')
     if ($r -ne 'Yes') { $ui.ChkWipe.IsChecked = $false }
 })
 

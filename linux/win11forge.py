@@ -327,7 +327,17 @@ def gui():
                            "the rest from Windows Update. Add extracted Wi-Fi and OEM driver packs (.inf) here. "
                            "Pick more than one folder to add them all.")
     ttk.Checkbutton(g, text="Add Intel RST/VMD storage driver (downloaded from Intel)", variable=b["rst"]).pack(anchor="w")
-    ttk.Label(g, text="Lets Windows Setup see the disk on Intel laptops with VMD on, so you don't have to change the BIOS.",
+    f = ttk.Frame(g, style="Card.TFrame")
+    f.pack(fill="x", pady=(2, 0))
+    ttk.Label(f, text="For laptops with", style="Card.TLabel").pack(side="left", padx=(22, 6))
+    rst_pkgs = load_json("intel-rst.json")["packages"]
+    cmb_rst = ttk.Combobox(f, state="readonly", width=10,
+                           values=[f"{x['name']}  (driver {x['version']})" for x in rst_pkgs])
+    cmb_rst.current(next((i for i, x in enumerate(rst_pkgs) if x.get("default")), 0))
+    cmb_rst.pack(side="left", fill="x", expand=True)
+    b["rst"].trace_add("write", lambda *_: cmb_rst.configure(state="readonly" if b["rst"].get() else "disabled"))
+    ttk.Label(g, text="Lets Windows Setup see the disk on Intel laptops with VMD on, so you don't have to change the BIOS. "
+                      "One driver version per build: mixing versions makes the disk show up only some of the time.",
               style="Hint.TLabel", wraplength=px(500), justify="left").pack(anchor="w", pady=(0, 4))
     row(g, "Driver folders", v["drivers"],
         lambda: v["drivers"].set(";".join(x for x in [v["drivers"].get(), filedialog.askdirectory()] if x)), browse_text="Add")
@@ -356,11 +366,11 @@ def gui():
                 lambda: v["out"].set(filedialog.asksaveasfilename(defaultextension=".iso") or v["out"].get()))
 
     def wipe_warn():
-        if b["wipe"].get() and not messagebox.askyesno("Win11Forge", "The installer will erase disk 0 of any laptop that boots it, without asking. Keep this on?"):
+        if b["wipe"].get() and not messagebox.askyesno("Win11Forge", "The installer will erase the internal disk (never a USB drive) of any laptop that boots it, without asking. Keep this on?"):
             b["wipe"].set(False)
     iso_w.append(ttk.Checkbutton(iso_f, text="Maximum compression (ESD, slower)", variable=b["esd"]))
     iso_w[-1].pack(anchor="w")
-    iso_w.append(ttk.Checkbutton(iso_f, text="Fully hands-off: wipe the laptop's disk 0 without asking",
+    iso_w.append(ttk.Checkbutton(iso_f, text="Fully hands-off: wipe the laptop's internal disk without asking",
                                  variable=b["wipe"], command=wipe_warn))
     iso_w[-1].pack(anchor="w")
 
@@ -458,6 +468,7 @@ def gui():
             "IsoPath": v["iso"].get(), "Mode": v["mode"].get(), "WorkDir": v["work"].get(),
             "RemoveApps": [m for m, var in apps if var.get()], "RemoveAds": b["ads"].get(), "UseEsd": b["esd"].get(),
             "IncludeIntelRst": b["rst"].get(),
+            "IntelRstPackage": rst_pkgs[max(cmb_rst.current(), 0)].get("id"),
             "DriverDirs": [x.strip() for x in v["drivers"].get().split(";") if x.strip()],
             "UserName": v["user"].get().strip(), "Password": v["pass"].get(), "ComputerName": v["pc"].get().strip(),
             "Locale": v["locale"].get().strip(), "Keyboard": v["kbd"].get().strip(), "TimeZone": v["tz"].get().strip(),

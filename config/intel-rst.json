@@ -1,14 +1,17 @@
 {
-  "_about": "Intel RST/VMD storage drivers added when IncludeIntelRst is on. Each package is Intel's official SetupRST.exe from downloadmirror.intel.com, checked against the SHA-256 Intel publishes on the download page. Only the F6 'Load driver' files (iaStorVD*.inf/.sys/.cat) are taken out of it; the installer is never run. To move to a newer Intel release, add or replace an entry here.",
+  "_about": "Intel RST/VMD storage drivers. When IncludeIntelRst is on, exactly ONE of these packages goes into a build: the one named by IntelRstPackage (its id), or the one marked default. They all ship the same iaStorVD driver name, and Microsoft warns not to mix versions of one driver on install media: Setup loads whichever it meets first, can mark the others bad, and the disk then shows up only some of the time. Each package is Intel's official SetupRST.exe from downloadmirror.intel.com, checked against its SHA-256. Only the F6 'Load driver' files (iaStorVD*.inf/.sys/.cat) are taken out of it; the installer is never run. To move to a newer Intel release, replace an entry here.",
   "packages": [
     {
+      "id": "gen12-15",
       "name": "12th to 15th Gen, Core Ultra Series 1 and 2",
       "version": "20.4.0.1006",
       "page": "https://www.intel.com/content/www/us/en/download/930427/intel-rapid-storage-technology-intel-rst-installation-for-12th-to-15th-gen-platforms.html",
       "url": "https://downloadmirror.intel.com/930430/SetupRST.exe",
-      "sha256": "5372ac4d13983f80e662e3f76c3b5817ef31e268682bd1cdfdcb8c7d293d5218"
+      "sha256": "5372ac4d13983f80e662e3f76c3b5817ef31e268682bd1cdfdcb8c7d293d5218",
+      "default": true
     },
     {
+      "id": "ultra3",
       "name": "Core Ultra Series 3",
       "version": "21.1.0.1006",
       "page": "https://www.intel.com/content/www/us/en/download/920456/intel-rapid-storage-technology-driver-installation-software-for-intel-core-ultra-series-3-platforms.html",
@@ -16,6 +19,7 @@
       "sha256": "3fa94586855e094a61df036c92b611153c42c28fc6dd642cacd0f3b85634884b"
     },
     {
+      "id": "gen10-11",
       "name": "10th and 11th Gen",
       "version": "18.7.6.1010",
       "page": "https://www.intel.com/content/www/us/en/download/19512/intel-rapid-storage-technology-driver-installation-software-with-intel-optane-memory-10th-and-11th-gen-platforms.html",

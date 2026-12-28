@@ -79,16 +79,20 @@ in `build.json`), Win11Forge adds it to Windows Setup and to the installed Windo
 
 - It downloads Intel's official `SetupRST.exe` from `downloadmirror.intel.com` and checks it against the SHA-256 Intel
   publishes. Only the "F6 / Load driver" files (`iaStorVD*.inf/.sys/.cat`) are taken out; the installer is never run.
-- Versions included (listed in `config/intel-rst.json`):
+- **One version per build.** Pick the laptop family next to the checkbox (`"IntelRstPackage"` in `build.json`: `gen12-15`
+  (default), `ultra3` or `gen10-11`). All three ship the same `iaStorVD` driver name, and Microsoft warns not to mix
+  versions of one driver on install media: Setup loads whichever it finds first and can mark the others bad, so the disk
+  shows up only some of the time. Earlier builds of Win11Forge put all three in at once; rebuild your ISO.
+- Versions available (listed in `config/intel-rst.json`):
 
-  | Driver | Laptops | Intel download page |
-  |---|---|---|
-  | 20.4.0.1006 | 12th to 15th Gen Core, Core Ultra Series 1 and 2 | [930427](https://www.intel.com/content/www/us/en/download/930427/intel-rapid-storage-technology-intel-rst-installation-for-12th-to-15th-gen-platforms.html) |
-  | 21.1.0.1006 | Core Ultra Series 3 | [920456](https://www.intel.com/content/www/us/en/download/920456/intel-rapid-storage-technology-driver-installation-software-for-intel-core-ultra-series-3-platforms.html) |
-  | 18.7.6.1010 | 10th and 11th Gen Core | [19512](https://www.intel.com/content/www/us/en/download/19512/intel-rapid-storage-technology-driver-installation-software-with-intel-optane-memory-10th-and-11th-gen-platforms.html) |
+  | `IntelRstPackage` | Driver | Laptops | Intel download page |
+  |---|---|---|---|
+  | `gen12-15` | 20.4.0.1006 | 12th to 15th Gen Core, Core Ultra Series 1 and 2 | [930427](https://www.intel.com/content/www/us/en/download/930427/intel-rapid-storage-technology-intel-rst-installation-for-12th-to-15th-gen-platforms.html) |
+  | `ultra3` | 21.1.0.1006 | Core Ultra Series 3 | [920456](https://www.intel.com/content/www/us/en/download/920456/intel-rapid-storage-technology-driver-installation-software-for-intel-core-ultra-series-3-platforms.html) |
+  | `gen10-11` | 18.7.6.1010 | 10th and 11th Gen Core | [19512](https://www.intel.com/content/www/us/en/download/19512/intel-rapid-storage-technology-driver-installation-software-with-intel-optane-memory-10th-and-11th-gen-platforms.html) |
 
 - The download (~32 MB) is cached in the work folder. **Offline builds:** put the `SetupRST.exe` files from those pages in
-  `tools/intel-rst/` (any file name); they are used when their hash matches.
+  `tools/intel-rst/` (any file name); the one you picked is used when its hash matches.
 - On laptops without VMD (or AMD laptops) the driver just isn't used, so leaving it on is harmless.
 - When Intel releases a newer version, update the entry in `config/intel-rst.json` (URL + SHA-256 from Intel's page).
 
@@ -112,7 +116,12 @@ On Linux they are staged in `C:\Windows\Setup\Drivers` (installed with `pnputil`
 ## Safety and licensing
 
 - The tool only reads the ISO you give it. It never touches the disk it is running from, and for Windows To Go and USB installers it only lists **USB** disks and asks before wiping one.
-- "Fully hands-off: wipe disk 0" is off by default. With it off, setup still stops once to ask which disk to install on, which protects the machine's data. Turn it on only for media you use on machines you intend to wipe.
+- "Fully hands-off: wipe the internal disk" is off by default. When on, `Win11Forge\pick-disk.cmd` on the install media
+  picks the first disk that is not USB, not an SD card and not the drive it runs from, and partitions it; Setup installs
+  there. (It used to be a fixed "Disk 0", but when the storage driver loads from the USB stick, the stick itself is Disk 0.)
+  If no internal disk shows up within about a minute, it touches nothing and Setup asks. Its log is `X:\Windows\Temp\win11forge\pick-disk.log`
+  (Shift+F10 opens a command prompt in Setup).
+- The wipe option is off by default. With it off, setup still stops once to ask which disk to install on, which protects the machine's data. Turn it on only for media you use on machines you intend to wipe.
 - `autounattend.xml` / `unattend.xml` hold the account password in plain text. Leave the password empty, or keep the USB drive safe.
 - **No activation is bypassed.** The answer file uses Microsoft's public *generic setup key* (`config/editions.json`) only so that setup does not stop to ask for a key. Windows activates as usual from the laptop's digital or OEM license, or from your own key.
 
@@ -127,6 +136,7 @@ linux/forge_engine.py      Linux engine (wimlib, hivex, 7-Zip, xorriso, parted)
 linux/win11forge.py        Linux GUI + CLI
 config/                    apps, registry tweaks, answer file template, generic setup keys, Intel RST list (shared)
 scripts/firstlogon.ps1     runs once at first desktop: finishes debloat, keeps auto sign-in, driver scan
+scripts/pick-disk.cmd      wipe option: finds and partitions the internal disk during Setup
 winpe-finish/              one-time boot fix-up used by Linux-built Windows To Go drives
 ```
 

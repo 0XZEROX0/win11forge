@@ -2,7 +2,7 @@
 <!--
   Win11Forge answer file template, shared by the Windows and Linux engines.
   Tokens in double braces are filled in by the engine (locale, keyboard, time zone, user, password,
-  computer name, generic product key). IF/ENDIF comment blocks: ISO, WIPE, KEY, BYPASS, AUTOLOGON.
+  computer name, generic product key). IF/ENDIF comment blocks: ISO, WIPE, KEY, BYPASS, AUTOLOGON, RUNSYNC (= BYPASS or WIPE).
   The generated file holds the local account password in plain text.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -16,41 +16,29 @@
             <UserLocale>{{LOCALE}}</UserLocale>
         </component>
         <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-<!--#IF BYPASS-->
+<!--#IF RUNSYNC-->
             <RunSynchronous>
+<!--#IF BYPASS-->
                 <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
                 <RunSynchronousCommand wcm:action="add"><Order>5</Order><Path>reg.exe add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
-            </RunSynchronous>
 <!--#ENDIF BYPASS-->
 <!--#IF WIPE-->
-            <DiskConfiguration>
-                <Disk wcm:action="add">
-                    <DiskID>0</DiskID>
-                    <WillWipeDisk>true</WillWipeDisk>
-                    <CreatePartitions>
-                        <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>300</Size></CreatePartition>
-                        <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
-                        <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
-                    </CreatePartitions>
-                    <ModifyPartitions>
-                        <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>System</Label></ModifyPartition>
-                        <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
-                        <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter></ModifyPartition>
-                    </ModifyPartitions>
-                </Disk>
-                <WillShowUI>OnError</WillShowUI>
-            </DiskConfiguration>
+                <!-- Wipe and partition the first INTERNAL disk (not a hard-coded Disk 0, which is the USB stick when the
+                     storage driver comes from $WinPEDriver$). See Win11Forge\pick-disk.cmd on the install media. -->
+                <RunSynchronousCommand wcm:action="add"><Order>10</Order><Description>Win11Forge: partition the internal disk</Description><Path>cmd.exe /c for %i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do @if exist %i:\Win11Forge\pick-disk.cmd (call %i:\Win11Forge\pick-disk.cmd &amp; exit 0)</Path></RunSynchronousCommand>
 <!--#ENDIF WIPE-->
+            </RunSynchronous>
+<!--#ENDIF RUNSYNC-->
             <ImageInstall>
                 <OSImage>
                     <InstallFrom>
                         <MetaData wcm:action="add"><Key>/IMAGE/INDEX</Key><Value>1</Value></MetaData>
                     </InstallFrom>
 <!--#IF WIPE-->
-                    <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
+                    <InstallToAvailablePartition>true</InstallToAvailablePartition>
 <!--#ENDIF WIPE-->
                     <WillShowUI>OnError</WillShowUI>
                 </OSImage>

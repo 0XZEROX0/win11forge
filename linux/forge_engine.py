@@ -112,18 +112,29 @@ def carve_zips(data):
 
 def extract_intel_rst(exe_bytes, dest):
     """Write the F6 VMD driver files (iaStorVD*.inf/.sys/.cat) from an Intel SetupRST.exe into dest.
-    Returns the number of files written."""
+    The files all come from ONE embedded zip (the first that has an .inf, a .sys and a .cat), so an .inf is never
+    paired with a .sys or .cat from another build, which would break its signature. Returns the number of files written."""
     dest = Path(dest)
-    n = 0
     for z in carve_zips(exe_bytes):
         names = [i for i in z.namelist() if re.fullmatch(r"(?i)iaStorVD\w*\.(inf|sys|cat)", Path(i).name)]
-        if not any(x.lower().endswith(".inf") for x in names):
+        if {Path(x).suffix.lower() for x in names} != {".inf", ".sys", ".cat"}:
             continue
         dest.mkdir(parents=True, exist_ok=True)
         for name in names:
             (dest / Path(name).name).write_bytes(z.read(name))
-            n += 1
-    return n
+        return len(names)
+    return 0
+
+
+def pick_intel_rst(pkgs, want=None):
+    """The one Intel RST package a build uses: the one whose id (or version) is `want`, else the default one."""
+    if want:
+        for p in pkgs:
+            if want in (p.get("id"), p.get("version")):
+                return p
+        raise ForgeError(f"IntelRstPackage '{want}' is not in config/intel-rst.json. Use one of: "
+                         + ", ".join(p.get("id", p["version"]) for p in pkgs))
+    return next((p for p in pkgs if p.get("default")), pkgs[0])
 
 
 class Engine:
@@ -237,6 +248,7 @@ class Engine:
         pc = (o.get("ComputerName") or "").strip()
         flags = {"ISO": o["Mode"] == "ISO", "WIPE": bool(o.get("WipeDisk0")), "KEY": bool(key),
                  "BYPASS": bool(o.get("BypassHardware")), "AUTOLOGON": bool(o.get("AutoLogon", True))}
+        flags["RUNSYNC"] = flags["BYPASS"] or flags["WIPE"]
         tokens = {"LOCALE": escape(o["Locale"]), "KEYBOARD": escape(o["Keyboard"]), "TIMEZONE": escape(o["TimeZone"]),
                   "USER": escape(o["UserName"]), "PASSWORD": escape(o.get("Password") or ""),
                   "COMPUTERNAME": escape(pc) if pc else "*", "PRODUCTKEY": key}
@@ -373,47 +385,45 @@ class Engine:
         return [l.split()[0] for l in out.splitlines() if l.split()[1:] == ["part"]]
 
     # ------------------------------------------------------------------ Intel RST / VMD
-    def intel_rst(self, work):
-        """Download (or reuse) Intel's official RST installers listed in config/intel-rst.json, check their
-        SHA-256 and extract the VMD storage driver. Returns the driver folders."""
-        pkgs = load_json("intel-rst.json")["packages"]
-        local = [p for p in (ROOT / "tools" / "intel-rst").glob("*.exe")] if (ROOT / "tools" / "intel-rst").is_dir() else []
-        cache = work / "intel-rst"
-        out = []
-        for p in pkgs:
-            ver = p["version"]
-            dest = cache / ver / "driver"
-            if dest.is_dir() and any(dest.glob("*.inf")):
-                self.log(f"  Intel RST/VMD {ver} ({p['name']}): cached")
-                out.append(dest)
-                continue
-            data = None
-            for f in local:
-                b = f.read_bytes()
-                if hashlib.sha256(b).hexdigest() == p["sha256"]:
-                    self.log(f"  Intel RST/VMD {ver}: using {f}")
-                    data = b
-                    break
-            if data is None:
-                self.log(f"  downloading Intel RST/VMD {ver} ({p['name']}) from {p['url']}")
-                try:
-                    req = urllib.request.Request(p["url"], headers={"User-Agent": "Mozilla/5.0 (Win11Forge)"})
-                    with urllib.request.urlopen(req, timeout=120) as r:
-                        data = r.read()
-                except OSError as e:
-                    raise ForgeError(f"Could not download the Intel RST/VMD driver {ver}: {e}\n"
-                                     f"Download SetupRST.exe from {p['page']} into tools/intel-rst/, or untick the Intel RST/VMD option.")
-                got = hashlib.sha256(data).hexdigest()
-                if got != p["sha256"]:
-                    raise ForgeError(f"Intel RST/VMD {ver}: SHA-256 mismatch (got {got}, Intel lists {p['sha256']}). Not using it.")
-            if dest.exists():
-                shutil.rmtree(dest)
-            n = extract_intel_rst(data, dest)
-            if n == 0:
-                raise ForgeError(f"Intel RST/VMD {ver}: no iaStorVD driver found inside SetupRST.exe.")
-            self.log(f"  Intel RST/VMD {ver}: {n} file(s) extracted")
-            out.append(dest)
-        return out
+    def intel_rst(self, work, want=None):
+        """Download (or reuse) ONE of Intel's official RST installers listed in config/intel-rst.json (IntelRstPackage,
+        or the default), check its SHA-256 and extract the VMD storage driver. Returns the driver folder.
+        Only one version is ever used: they share the iaStorVD name, and mixed versions make Setup unreliable."""
+        p = pick_intel_rst(load_json("intel-rst.json")["packages"], want)
+        ver = p["version"]
+        dest = work / "intel-rst" / ver / "driver"
+        # .one-zip marks a folder extracted by the current code (older builds could mix files from several zips)
+        if (dest / ".one-zip").is_file() and any(dest.glob("*.inf")):
+            self.log(f"  Intel RST/VMD {ver} ({p['name']}): cached")
+            return dest
+        data = None
+        local_dir = ROOT / "tools" / "intel-rst"
+        for f in (local_dir.glob("*.exe") if local_dir.is_dir() else []):
+            b = f.read_bytes()
+            if hashlib.sha256(b).hexdigest() == p["sha256"]:
+                self.log(f"  Intel RST/VMD {ver}: using {f}")
+                data = b
+                break
+        if data is None:
+            self.log(f"  downloading Intel RST/VMD {ver} ({p['name']}) from {p['url']}")
+            try:
+                req = urllib.request.Request(p["url"], headers={"User-Agent": "Mozilla/5.0 (Win11Forge)"})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read()
+            except OSError as e:
+                raise ForgeError(f"Could not download the Intel RST/VMD driver {ver}: {e}\n"
+                                 f"Download SetupRST.exe from {p['page']} into tools/intel-rst/, or turn the Intel RST/VMD option off.")
+            got = hashlib.sha256(data).hexdigest()
+            if got != p["sha256"]:
+                raise ForgeError(f"Intel RST/VMD {ver}: SHA-256 mismatch (got {got}, expected {p['sha256']}). Not using it.")
+        if dest.exists():
+            shutil.rmtree(dest)
+        n = extract_intel_rst(data, dest)
+        if n == 0:
+            raise ForgeError(f"Intel RST/VMD {ver}: no complete iaStorVD driver (.inf + .sys + .cat) found inside SetupRST.exe.")
+        (dest / ".one-zip").write_text(ver)
+        self.log(f"  Intel RST/VMD {ver} ({p['name']}): {n} file(s) extracted")
+        return dest
 
     # ------------------------------------------------------------------ build
     def build(self, o):
@@ -491,7 +501,7 @@ class Engine:
         cmds.append(f"add {q(sc)} \"/Windows/Setup/Scripts\"")
         drivers = [d for d in (o.get("DriverDirs") or []) if d and Path(d).is_dir()]
         if o.get("IncludeIntelRst"):
-            drivers += [str(d) for d in self.intel_rst(work)]
+            drivers.append(str(self.intel_rst(work, o.get("IntelRstPackage"))))
         for i, d in enumerate(drivers):
             n = len(list(Path(d).rglob("*.inf")))
             if n == 0:
@@ -550,6 +560,9 @@ class Engine:
             dst.unlink()
         for i, d in enumerate(drivers):
             shutil.copytree(d, media / "$WinPEDriver$" / f"pack{i}", dirs_exist_ok=True)
+        if o.get("WipeDisk0"):  # finds the internal disk for the answer file's wipe step
+            (media / "Win11Forge").mkdir(exist_ok=True)
+            shutil.copy(ROOT / "scripts" / "pick-disk.cmd", media / "Win11Forge" / "pick-disk.cmd")
         (media / "autounattend.xml").write_text(self.unattend(o), encoding="utf-8")
 
         self.log("Step 6/6  Writing ISO")

@@ -284,6 +284,7 @@ function New-ForgeUnattend {
         BYPASS    = [bool]$Options.BypassHardware
         AUTOLOGON = [bool]$Options.AutoLogon
     }
+    $flags.RUNSYNC = $flags.BYPASS -or $flags.WIPE
     $tokens = @{
         LOCALE = & $esc $Options.Locale;  KEYBOARD = & $esc $Options.Keyboard; TIMEZONE = & $esc $Options.TimeZone
         USER   = & $esc $Options.UserName; PASSWORD = & $esc $Options.Password; COMPUTERNAME = $pc
@@ -375,85 +376,100 @@ function Get-ForgeDriverDirs {
         }
         $dirs += $hostDir
     }
-    if ($Options['IncludeIntelRst']) { $dirs += @(Get-ForgeIntelRst -WorkDir $WorkDir) }
+    if ($Options['IncludeIntelRst']) { $dirs += @(Get-ForgeIntelRst -WorkDir $WorkDir -Want ([string]$Options['IntelRstPackage'])) }
     return $dirs
+}
+
+function Select-ForgeIntelRst {
+    <# The one Intel RST package a build uses: the one whose id (or version) is $Want, else the default one. #>
+    param($Packages, [string]$Want)
+    if ($Want) {
+        $p = @($Packages | Where-Object { $_.id -eq $Want -or $_.version -eq $Want }) | Select-Object -First 1
+        if (-not $p) { throw "IntelRstPackage '$Want' is not in config\intel-rst.json. Use one of: $((@($Packages | ForEach-Object { $_.id })) -join ', ')" }
+        return $p
+    }
+    $d = @($Packages | Where-Object { $_.PSObject.Properties['default'] -and $_.default }) | Select-Object -First 1
+    if ($d) { return $d }
+    return @($Packages)[0]
 }
 
 function Get-ForgeIntelRst {
     <#
-      Intel RST/VMD storage driver for Windows Setup. Downloads Intel's official SetupRST.exe packages listed in
-      config\intel-rst.json (or uses copies in tools\intel-rst), checks the SHA-256 Intel publishes, and takes the
-      F6 "Load driver" files (iaStorVD*.inf/.sys/.cat) out of the zip archives embedded in it. The installer is
-      never run. Returns the driver folders.
+      Intel RST/VMD storage driver for Windows Setup. Takes ONE package from config\intel-rst.json (IntelRstPackage,
+      or the default): the versions share the iaStorVD driver name, and Microsoft warns that mixing versions of one
+      driver on install media makes Setup load whichever it meets first and mark the others bad. Downloads Intel's
+      official SetupRST.exe (or uses a copy in tools\intel-rst), checks its SHA-256, and takes the F6 "Load driver"
+      files (iaStorVD*.inf/.sys/.cat) out of one zip archive embedded in it. The installer is never run.
+      Returns the driver folder.
     #>
-    param([string]$WorkDir)
-    $pkgs  = (Get-ForgeConfig 'intel-rst.json').packages
-    $local = @()
-    $localDir = Join-Path $script:ModuleRoot 'tools\intel-rst'
-    if (Test-Path $localDir) { $local = @(Get-ChildItem -Path $localDir -Filter *.exe -File) }
+    param([string]$WorkDir, [string]$Want)
+    $p    = Select-ForgeIntelRst -Packages (Get-ForgeConfig 'intel-rst.json').packages -Want $Want
+    $dest = Join-Path $WorkDir "intel-rst\$($p.version)\driver"
+    # .one-zip marks a folder extracted by the current code (older builds could mix files from several zips)
+    if ((Test-Path (Join-Path $dest '.one-zip')) -and @(Get-ChildItem $dest -Filter *.inf).Count) {
+        Write-ForgeLog "  Intel RST/VMD $($p.version) ($($p.name)): cached"
+        return $dest
+    }
     Add-Type -AssemblyName System.IO.Compression
     $sha = [Security.Cryptography.SHA256]::Create()
-    $out = @()
-    foreach ($p in $pkgs) {
-        $dest = Join-Path $WorkDir "intel-rst\$($p.version)\driver"
-        if ((Test-Path $dest) -and @(Get-ChildItem $dest -Filter *.inf).Count) {
-            Write-ForgeLog "  Intel RST/VMD $($p.version) ($($p.name)): cached"
-            $out += $dest; continue
-        }
-        $bytes = $null
-        foreach ($f in $local) {
+    $bytes = $null
+    $localDir = Join-Path $script:ModuleRoot 'tools\intel-rst'
+    if (Test-Path $localDir) {
+        foreach ($f in @(Get-ChildItem -Path $localDir -Filter *.exe -File)) {
             $b = [IO.File]::ReadAllBytes($f.FullName)
             if ((-join ($sha.ComputeHash($b) | ForEach-Object { $_.ToString('x2') })) -eq $p.sha256) {
                 Write-ForgeLog "  Intel RST/VMD $($p.version): using $($f.FullName)"
                 $bytes = $b; break
             }
         }
-        if (-not $bytes) {
-            Write-ForgeLog "  downloading Intel RST/VMD $($p.version) ($($p.name)) from $($p.url)"
-            try {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-                $wc = New-Object Net.WebClient
-                $wc.Headers.Add('User-Agent', 'Mozilla/5.0 (Win11Forge)')
-                $bytes = $wc.DownloadData($p.url)
-            } catch {
-                throw "Could not download the Intel RST/VMD driver $($p.version): $($_.Exception.Message)`nDownload SetupRST.exe from $($p.page) into tools\intel-rst\, or untick the Intel RST/VMD option."
-            }
-            $got = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
-            if ($got -ne $p.sha256) { throw "Intel RST/VMD $($p.version): SHA-256 mismatch (got $got, Intel lists $($p.sha256)). Not using it." }
-        }
-        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-        # Find each embedded zip from its end-of-central-directory record. Latin-1 maps bytes 1:1 to chars.
-        $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-        $eocd = 'PK' + [char]5 + [char]6
-        $n = 0; $pos = 0
-        while (($e = $text.IndexOf($eocd, $pos, [StringComparison]::Ordinal)) -ge 0) {
-            $pos = $e + 4
-            if ($e + 22 -gt $bytes.Length) { continue }
-            $cdSize = [BitConverter]::ToUInt32($bytes, $e + 12)
-            $cdOff  = [BitConverter]::ToUInt32($bytes, $e + 16)
-            $clen   = [BitConverter]::ToUInt16($bytes, $e + 20)
-            $start  = [int64]$e - $cdSize - $cdOff
-            if ($start -lt 0 -or $text.Substring([int]$start, 4) -ne ('PK' + [char]3 + [char]4)) { continue }
-            try {
-                $ms  = [IO.MemoryStream]::new($bytes, [int]$start, [int]($e + 22 + $clen - $start), $false)
-                $zip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
-            } catch { continue }
-            $want = @($zip.Entries | Where-Object { $_.Name -match '^iaStorVD\w*\.(inf|sys|cat)$' })
-            if (@($want | Where-Object { $_.Name -like '*.inf' }).Count) {
-                New-Item -ItemType Directory -Path $dest -Force | Out-Null
-                foreach ($w in $want) {
-                    $src = $w.Open(); $dst = [IO.File]::Create((Join-Path $dest $w.Name))
-                    try { $src.CopyTo($dst) } finally { $dst.Dispose(); $src.Dispose() }
-                    $n++
-                }
-            }
-            $zip.Dispose()
-        }
-        if ($n -eq 0) { throw "Intel RST/VMD $($p.version): no iaStorVD driver found inside SetupRST.exe." }
-        Write-ForgeLog "  Intel RST/VMD $($p.version): $n file(s) extracted"
-        $out += $dest
     }
-    return $out
+    if (-not $bytes) {
+        Write-ForgeLog "  downloading Intel RST/VMD $($p.version) ($($p.name)) from $($p.url)"
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $wc = New-Object Net.WebClient
+            $wc.Headers.Add('User-Agent', 'Mozilla/5.0 (Win11Forge)')
+            $bytes = $wc.DownloadData($p.url)
+        } catch {
+            throw "Could not download the Intel RST/VMD driver $($p.version): $($_.Exception.Message)`nDownload SetupRST.exe from $($p.page) into tools\intel-rst\, or turn the Intel RST/VMD option off."
+        }
+        $got = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+        if ($got -ne $p.sha256) { throw "Intel RST/VMD $($p.version): SHA-256 mismatch (got $got, expected $($p.sha256)). Not using it." }
+    }
+    if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+    # Find each embedded zip from its end-of-central-directory record. Latin-1 maps bytes 1:1 to chars.
+    # All files come from the first zip that has an .inf, a .sys and a .cat, so a signed set is never mixed.
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    $eocd = 'PK' + [char]5 + [char]6
+    $n = 0; $pos = 0
+    while ($n -eq 0 -and ($e = $text.IndexOf($eocd, $pos, [StringComparison]::Ordinal)) -ge 0) {
+        $pos = $e + 4
+        if ($e + 22 -gt $bytes.Length) { continue }
+        $cdSize = [BitConverter]::ToUInt32($bytes, $e + 12)
+        $cdOff  = [BitConverter]::ToUInt32($bytes, $e + 16)
+        $clen   = [BitConverter]::ToUInt16($bytes, $e + 20)
+        $start  = [int64]$e - $cdSize - $cdOff
+        if ($start -lt 0 -or $text.Substring([int]$start, 4) -ne ('PK' + [char]3 + [char]4)) { continue }
+        try {
+            $ms  = [IO.MemoryStream]::new($bytes, [int]$start, [int]($e + 22 + $clen - $start), $false)
+            $zip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
+        } catch { continue }
+        $entries = @($zip.Entries | Where-Object { $_.Name -match '^iaStorVD\w*\.(inf|sys|cat)$' })
+        $exts = @($entries | ForEach-Object { [IO.Path]::GetExtension($_.Name).ToLower() } | Sort-Object -Unique)
+        if ($exts.Count -eq 3) {
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            foreach ($w in $entries) {
+                $src = $w.Open(); $dst = [IO.File]::Create((Join-Path $dest $w.Name))
+                try { $src.CopyTo($dst) } finally { $dst.Dispose(); $src.Dispose() }
+                $n++
+            }
+        }
+        $zip.Dispose()
+    }
+    if ($n -eq 0) { throw "Intel RST/VMD $($p.version): no complete iaStorVD driver (.inf + .sys + .cat) found inside SetupRST.exe." }
+    Set-Content -Path (Join-Path $dest '.one-zip') -Value $p.version
+    Write-ForgeLog "  Intel RST/VMD $($p.version) ($($p.name)): $n file(s) extracted"
+    return $dest
 }
 
 function Clear-ForgeStaleMounts {
@@ -507,6 +523,10 @@ function New-ForgeIso {
 
     Update-ForgeBootWim -BootWim (Join-Path $isoDir 'sources\boot.wim') -WorkDir $WorkDir -DriverDirs $DriverDirs
 
+    if ($Options.WipeDisk0) {   # finds the internal disk for the answer file's wipe step
+        New-Item -ItemType Directory -Path (Join-Path $isoDir 'Win11Forge') -Force | Out-Null
+        Copy-Item -Path (Join-Path $script:ModuleRoot 'scripts\pick-disk.cmd') -Destination (Join-Path $isoDir 'Win11Forge\pick-disk.cmd') -Force
+    }
     $xml = New-ForgeUnattend -Options $Options
     Set-Content -Path (Join-Path $isoDir 'autounattend.xml') -Value $xml -Encoding UTF8
 
@@ -724,7 +744,7 @@ function Invoke-ForgeBuild {
       Options:
         IsoPath, ImageIndex, Mode ('ISO'|'WTG'), WorkDir,
         RemoveApps (string[] patterns), RemoveAds, CleanupImage, UseEsd,
-        DriverDirs (string[]), IncludeHostDrivers, IncludeIntelRst, UpdatesDir,
+        DriverDirs (string[]), IncludeHostDrivers, IncludeIntelRst, IntelRstPackage, UpdatesDir,
         UserName, Password, ComputerName, Locale, Keyboard, TimeZone, AutoLogon, BypassHardware,
         ISO:  OutputIso, WipeDisk0
         WTG:  DiskNumber, CompactOS, PortableMode

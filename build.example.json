@@ -8,6 +8,7 @@
   "UseEsd": false,
   "DriverDirs": ["C:\\Drivers\\Wifi"],
   "IncludeIntelRst": true,
+  "IntelRstPackage": "gen12-15",
   "IncludeHostDrivers": false,
   "UpdatesDir": "",
   "UserName": "User",
