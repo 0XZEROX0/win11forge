@@ -576,15 +576,19 @@ function Get-ForgeIntelRst {
             $ms  = [IO.MemoryStream]::new($bytes, [int]$start, [int]($e + 22 + $clen - $start), $false)
             $zip = [IO.Compression.ZipArchive]::new($ms, [IO.Compression.ZipArchiveMode]::Read)
         } catch { continue }
-        foreach ($infEntry in @($zip.Entries | Where-Object { $_.Name -ieq 'iaStorVD.inf' })) {
+        # iaStorVD.inf, or iaStorVD21.inf from 21.x on (not the iaStorHsa* extension .infs)
+        foreach ($infEntry in @($zip.Entries | Where-Object { $_.Name -match '^iaStorVD\d*\.inf$' })) {
             if ($n) { break }
             $folder = $infEntry.FullName.Substring(0, $infEntry.FullName.Length - $infEntry.Name.Length)
             $files = @($zip.Entries | Where-Object { $_.Name -and $_.FullName.StartsWith($folder) -and $_.FullName.Substring($folder.Length) -notmatch '/' })
+            if (@($files | Where-Object { $_.Name -match '^iaStorVD\d*\.inf$' }).Count -ne 1) { continue }   # one driver version only
             $have = @($files | ForEach-Object { $_.Name.ToLower() })
             $rd = New-Object IO.StreamReader($infEntry.Open(), [Text.Encoding]::Default, $true)   # honours the UTF-16 BOM
-            try { $need = @(Get-ForgeInfSourceFiles $rd.ReadToEnd()) } finally { $rd.Dispose() }
-            $missing = @($need | Where-Object { $have -notcontains $_ })
-            if (-not $need.Count -or $missing.Count -or $have -notcontains 'iastorvd.cat') { continue }
+            try { $infText = $rd.ReadToEnd() } finally { $rd.Dispose() }
+            $need = @(Get-ForgeInfSourceFiles $infText)
+            $cats = @([regex]::Matches($infText, '(?im)^\s*CatalogFile(?:\.\w+)?\s*=\s*([^;\r\n]+)') | ForEach-Object { $_.Groups[1].Value.Trim().Trim('"').ToLower() })
+            $missing = @(($need + $cats) | Where-Object { $have -notcontains $_ })
+            if (-not $need.Count -or -not $cats.Count -or $missing.Count) { continue }
             New-Item -ItemType Directory -Path $dest -Force | Out-Null
             foreach ($w in $files) {
                 $src = $w.Open(); $dst = [IO.File]::Create((Join-Path $dest $w.Name))

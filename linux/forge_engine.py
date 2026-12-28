@@ -137,6 +137,12 @@ def inf_source_files(text):
     return names
 
 
+def inf_catalogs(text):
+    """CatalogFile= values of an .inf (CatalogFile, CatalogFile.NTamd64, ...), lower case."""
+    return {m.group(1).strip().strip('"').lower()
+            for m in re.finditer(r"(?im)^\s*CatalogFile(?:\.\w+)?\s*=\s*([^;\r\n]+)", text)}
+
+
 def extract_intel_rst(exe_bytes, dest):
     """Write Intel's complete VMD driver (iaStorVD.inf and every file it needs) from a SetupRST.exe into dest.
     The files all come from ONE embedded zip: the folder that holds iaStorVD.inf, taken whole, and only when it has
@@ -144,12 +150,16 @@ def extract_intel_rst(exe_bytes, dest):
     the 18.x .inf also copies iaStorAfs.sys, RstMwService.exe and others.) Returns the number of files written."""
     dest = Path(dest)
     for z in carve_zips(exe_bytes):
-        for inf in [i for i in z.namelist() if Path(i).name.lower() == "iastorvd.inf"]:
+        # iaStorVD.inf, or iaStorVD21.inf from 21.x on (not the iaStorHsa* extension .infs)
+        for inf in [i for i in z.namelist() if re.fullmatch(r"(?i)iaStorVD\d*\.inf", Path(i).name)]:
             folder = inf.rsplit("/", 1)[0] + "/" if "/" in inf else ""
             files = [i for i in z.namelist() if i.startswith(folder) and "/" not in i[len(folder):] and not i.endswith("/")]
+            if sum(1 for i in files if re.fullmatch(r"(?i)iaStorVD\d*\.inf", Path(i).name)) != 1:
+                continue  # one driver version only
             have = {Path(i).name.lower() for i in files}
-            need = inf_source_files(inf_text(z.read(inf)))
-            if not need or not need <= have or "iastorvd.cat" not in have:
+            text = inf_text(z.read(inf))
+            need, cats = inf_source_files(text), inf_catalogs(text)
+            if not need or not cats or not (need | cats) <= have:
                 continue
             dest.mkdir(parents=True, exist_ok=True)
             for name in files:
